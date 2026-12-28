@@ -1,0 +1,22 @@
+{
+  "name": "khatkhan-browser",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Khatkhan's reader in JavaScript on onnxruntime-web; nothing leaves the device",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/compare.mjs"
+  },
+  "dependencies": {
+    "@expo-google-fonts/noto-naskh-arabic": "^0.4.5",
+    "bidi-js": "1.0.3",
+    "harfbuzzjs": "^1.6.4",
+    "onnxruntime-web": "1.31.1",
+    "pdfjs-dist": "^6.5.438",
+    "vazirmatn": "33.0.3"
+  },
+  "devDependencies": {
+    "onnxruntime-node": "1.31.1"
+  }
+}

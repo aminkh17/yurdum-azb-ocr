@@ -1,0 +1,46 @@
+[project]
+name = "khatkhan"
+version = "1.0.0"
+description = "Free, small, private text recognition for printed Persian"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+authors = [{ name = "Reza Roustaei" }]
+keywords = ["ocr", "persian", "farsi", "text recognition", "pdf", "onnx"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Persian",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Image Recognition",
+    "Topic :: Text Processing :: Linguistic",
+]
+dependencies = ["numpy", "opencv-python-headless", "onnxruntime", "pyclipper", "shapely", "pyyaml"]
+
+[project.urls]
+Source = "https://github.com/RezaRoustaei/khatkhan"
+Issues = "https://github.com/RezaRoustaei/khatkhan/issues"
+
+[project.scripts]
+khatkhan = "khatkhan.__main__:run"
+
+[project.optional-dependencies]
+# scan to document: reading PDFs, and shaping Persian for the typed PDF (the Word writer needs none of them)
+convert = ["pypdfium2", "uharfbuzz", "fonttools"]
+# the line generator (also needs FriBidi: brew install fribidi / apt install libfribidi0)
+generator = ["pillow", "fonttools", "pyarrow", "pyyaml"]
+# fine-tuning and export, on a GPU machine
+train = ["torch", "onnx", "onnx2torch", "transformers", "rapidfuzz", "pyyaml"]
+bench = ["pyarrow", "pillow", "rapidfuzz", "pypdf"]
+
+[tool.setuptools]
+packages = ["khatkhan"]
+
+[tool.setuptools.package-data]
+khatkhan = ["release.json"]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"

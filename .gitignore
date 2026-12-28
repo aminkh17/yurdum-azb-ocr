@@ -1,0 +1,23 @@
+# models, data and runs live in the folder KHATKHAN_DATA names, never here
+*.onnx
+*.pt
+*.pkl
+*.parquet
+*.zip
+fonts/
+data/
+runs/
+out/
+# made by browser/build.mjs
+browser/vendor/
+browser/models/
+node_modules/
+# never commit a private document: test with public pages
+private/
+*.pdf
+.env
+.venv/
+build/
+*.egg-info/
+__pycache__/
+.DS_Store

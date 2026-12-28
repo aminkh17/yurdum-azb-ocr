@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Khatkhan: read a page</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font: 1rem/1.6 system-ui, sans-serif; max-width: 50rem; margin: 2rem auto; padding: 0 1rem }
+  #text p { margin: 0; min-height: 1.6em }
+  #text p.doubt { border-inline-start: 3px solid orange; padding-inline-start: .5em }
+</style>
+<h1>Khatkhan</h1>
+<p>Choose a picture of a printed Persian page. It is read on this computer and sent nowhere.</p>
+<p><label>Picture <input type="file" id="file" accept="image/*" disabled></label>
+   <button id="pdf" disabled>Typed PDF</button></p>
+<p id="status" role="status">Loading the reader…</p>
+<p>Marked: a word or number the reader is unsure of. A bar beside a line: the whole line is unsure.</p>
+<div id="text" lang="fa" dir="rtl"></div>
+<script type="module" src="./demo.js"></script>
+</html>

@@ -1,0 +1,75 @@
+{
+ "name": "khatkhan-k8",
+ "nastaliq": "khatkhan-nastaliq-f",
+ "url": "https://github.com/RezaRoustaei/khatkhan/releases/download/v1.0.0/khatkhan-k8.zip",
+ "files": {
+  "LICENSE": {
+   "size": 11358,
+   "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  },
+  "NOTICE": {
+   "size": 1067,
+   "sha256": "a03aa474e1085d11273cc5dc427ffd36e9c418dfa7a9cd518e18ad2b19de42e5"
+  },
+  "det/inference.onnx": {
+   "size": 9880512,
+   "sha256": "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
+  },
+  "det/inference.yml": {
+   "size": 885,
+   "sha256": "193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516"
+  },
+  "fonts/NotoNaskhArabic-OFL.txt": {
+   "size": 4382,
+   "sha256": "a7a5a25eb188bf1cd96982030d53e23c33485c69b1044a562254226857ee13af"
+  },
+  "fonts/NotoNaskhArabic[wght].ttf": {
+   "size": 307592,
+   "sha256": "67b5a525a661b607971fbd3f96a81b89d3a768e74534fca84f18ac97e6fab72f"
+  },
+  "fonts/Vazirmatn-OFL.txt": {
+   "size": 4391,
+   "sha256": "17e355067c8284f47743a1ee3b1ef7ff684ff0601eda357f9353b10b3016ab31"
+  },
+  "fonts/Vazirmatn[wght].ttf": {
+   "size": 241328,
+   "sha256": "696249a2c74b39ffdef55de4df2809c5b639d3ff80d618d8160a095d2fd49dca"
+  },
+  "lexicon.txt.gz": {
+   "size": 586167,
+   "sha256": "0769419c7a8c650459cb7a8355ba7607c75670f8057dc7e7a88244996480b151"
+  },
+  "nastaliq.onnx": {
+   "size": 49617,
+   "sha256": "3ee5fb00c49d50c3e1288a5d89f75a434837cb9291ae14a2145e14947055044b"
+  },
+  "nastaliq/rec.dict.txt": {
+   "size": 2376,
+   "sha256": "1db33cbe81a24bf3b31ec13cf13e8eaac8a7f93a5b0ea738802e79256d740eb0"
+  },
+  "nastaliq/rec.json": {
+   "size": 47,
+   "sha256": "a3e72ac04207901f39edd0468266f9422caf3a555b015c0ad3336d4e277de5d4"
+  },
+  "nastaliq/rec.onnx": {
+   "size": 7999915,
+   "sha256": "06deab9a241578cd842a6d22e689ebd5114a837c7f32f632b76438f8ad2ff0e3"
+  },
+  "numbers.onnx": {
+   "size": 1587413,
+   "sha256": "f2186c4d88f02c304026d6b8aed85d34ca1afb5709dd6c47f2fbab52bbbdb327"
+  },
+  "rec.dict.txt": {
+   "size": 2376,
+   "sha256": "1db33cbe81a24bf3b31ec13cf13e8eaac8a7f93a5b0ea738802e79256d740eb0"
+  },
+  "rec.onnx": {
+   "size": 7999915,
+   "sha256": "a79a712ff9543d36e725a4ca01165cd6b5180f03ba8391a7aa7578e4f3072728"
+  },
+  "words.tsv.gz": {
+   "size": 1007517,
+   "sha256": "b911df32cf864e45b1da11d7aba764b2caf366d8be903e720b01cd1b3499eb27"
+  }
+ }
+}
