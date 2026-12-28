@@ -119,20 +119,20 @@ and source and the check of its text against the training lines.
 | books | 96 | 1.6 [1.4-1.9] | 1.5 [1.3-1.7] | 89.8 [88.5-91.0] | 93.3 | 3 of 204: 1.5 % [0.0-3.1] | 17 | 3.2 |
 | spreads | 12 | 3.2 [2.8-3.8] | 1.5 [1.4-1.7] | 91.1 [89.8-92.4] | 92.8 | 0 of 10: 0.0 % [0.0-0.0] | 0 | 6.8 |
 | constitution | 12 | 5.9 [3.6-9.8] | 3.4 [2.0-5.5] | 85.7 [81.5-89.1] | 90.8 | 0 of 6: 0.0 % [0.0-0.0] | 1 | 15.2 |
-| sur-e-esrafil | 8 | 4.2 [2.7-6.7] | 2.6 [2.2-2.9] | 83.6 [78.1-87.8] | 87.3 | 2 of 30: 6.7 % [0.0-18.8] | 0 | 9.0 |
+| sur-e-esrafil | 8 | 4.1 [2.7-6.5] | 2.5 [2.2-2.9] | 83.8 [78.4-87.8] | 87.3 | 2 of 30: 6.7 % [0.0-18.8] | 0 | 7.1 |
 | gen-clean | 80 | 1.3 [0.7-2.2] | 0.7 [0.4-0.9] | 97.2 [96.1-98.0] | 98.5 | 8 of 1227: 0.7 % [0.2-1.2] | 45 | 1.5 |
 | gen-scan | 80 | 6.4 [3.9-9.8] | 3.3 [2.3-4.6] | 87.4 [83.0-91.2] | 90.4 | 6 of 1227: 0.5 % [0.1-0.9] | 142 | 17.3 |
-| gen-photo | 80 | 7.8 [4.7-11.6] | 3.2 [2.1-4.3] | 85.7 [81.1-89.8] | 87.7 | 9 of 1227: 0.7 % [0.2-1.4] | 196 | 20.2 |
+| gen-photo | 80 | 7.9 [4.8-11.8] | 3.2 [2.1-4.3] | 85.4 [80.9-89.6] | 87.7 | 9 of 1227: 0.7 % [0.2-1.4] | 197 | 20.2 |
 
 Generated pages by kind, characters wrong per page % (words right %):
 
 | kind | clean | scan | photo |
 |---|---|---|---|
-| form | 2.7 (94.5) | 12.2 (75.1) | 12.5 (75.9) |
-| table | 0.4 (98.1) | 2.2 (92.2) | 4.4 (87.7) |
-| columns | 2.3 (96.4) | 7.3 (89.6) | 6.1 (90.8) |
-| letter | 0.9 (97.6) | 3.1 (91.7) | 5.0 (88.2) |
-| verse | 0.3 (98.1) | 15.3 (74.1) | 21.5 (71.3) |
+| form | 2.7 (94.5) | 12.2 (75.1) | 12.1 (76.2) |
+| table | 0.4 (98.1) | 2.2 (92.2) | 4.2 (88.0) |
+| columns | 2.3 (96.4) | 7.3 (89.6) | 6.2 (90.8) |
+| letter | 0.9 (97.6) | 3.1 (91.7) | 4.9 (88.3) |
+| verse | 0.3 (98.1) | 15.3 (74.1) | 23.4 (69.1) |
 
 Ranges are 95 % bootstrap ranges over pages. Numbers "shown as sure" are wrong numbers Khatkhan gave without a flag.
 
@@ -140,14 +140,17 @@ The set has been read more than once. 2026-12-23, after the first reading (with 
 books scanned open and for a newspaper's front page were repaired on other pages, and the generated verse pages were
 drawn again. 2026-12-24, after k6's first reading: the «±» in wide gaps was found here, and the rule against it was set on
 other lines; it changed 19 lines, all with that sign, and took wrong numbers shown as sure from 15, 16 and 11 to 12, 14
-and 11. So the set is not unseen for these faults. 2026-12-26: read once with k8. 2026-12-28: read again with the code of version 1.0 (the tables above), in
+and 11. So the set is not unseen for these faults. 2026-12-26: read once with k8. 2026-12-28: read three times more with the code of version 1.0. First with a step in
 which columns set close together are read one after the other, a step worked out on other pages; pages as drawn went from 1.6 to 1.3 % of
-characters wrong and scans from 6.6 to 6.4, letters as drawn from 0.4 to 0.9; nothing was changed after it. k5c, read on 2026-12-23 with the code of that day, had 1.8, 3.7, 7.8, 4.4,
+characters wrong and scans from 6.6 to 6.4, letters as drawn from 0.4 to 0.9. Then with a photographed page laid flat before
+its lines are put in order (the tables above), worked out on other pages: photos went from 7.8 to 7.9, because on one photo of verse the
+two halves of the couplets are now read as two columns, while forms, tables and letters got a little better. The third reading, after the typed page
+was given even margins and lost page numbers a second look, gave the same figures in every cell. k5c, read on 2026-12-23 with the code of that day, had 1.8, 3.7, 7.8, 4.4,
 1.5, 6.7 and 8.4 % of characters wrong per page in the table's order, and 8, 16 and 17 wrong numbers shown as sure on the
 generated pages, counted with the lower bar for a sure digit of its time (0.98; k8's is 0.993).
 
-Time with k8, measured on 2026-12-26, before the step for close columns: 1.4 s a page, median (90th percentile 2.4 s), Apple M6, 4 threads, the faster of two readings of each page, on a machine
-that carried other work (load average 9 on 12 cores). In headless Chrome on the same machine a 50-page scanned PDF took 4.8 s a page
+Time with k8, measured on 2026-12-28 on the 368 pages: 1.1 s a page, median (90th percentile 1.9 s), Apple M6, 4 threads, one reading of each page, on a machine
+that carried a little other work (load average 5 on 12 cores). In headless Chrome on the same machine a 50-page scanned PDF took 4.8 s a page
 (90th percentile 7.9 s).
 
 ```
@@ -165,7 +168,7 @@ These were measured before the open test set existed, with an earlier reader, kh
   order and 83.3 % found (`python -m bench.score read KHATKHAN_DATA/models/khatkhan-k5c k5c-merged persianml fa_printed`,
   2026-12-17).
 - Khatkhan's versions were compared with each other on these sets while they were made, so they are not unseen.
-- k8 on Reza2kn's printed lines: 83.8 % of words right, 7.8 % of characters wrong; on PersianML's 75 printed pages 50.3 % of words
+- k8 on Reza2kn's printed lines: 83.8 % of words right, 7.8 % of characters wrong; on PersianML's 75 printed pages 50.2 % of words
   right in reading order and 84.0 % found (`python -m bench.score`, 2026-12-26; `python -m bench.pagesets read persianml`, 2026-12-28).
 - Lines in other scripts and in Latin transliteration with marks: k8 gave none of 246 without a flag. Vowelled Arabic: 2 of 30
   (`python -m bench.foreign table k8`, 2026-12-26).

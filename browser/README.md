@@ -6,7 +6,7 @@ The Python reader in plain JavaScript modules, on onnxruntime-web: the picture i
 |---|---|
 | `khatkhan.js` | `Reader`: finds and reads the lines of a page (`Reader.create(...)`, `readPage(img)`) |
 | `numbers.js` | the second reader of numbers, and raised footnote numbers |
-| `document.js`, `sheet.js` | from lines to a laid-out page |
+| `document.js`, `sheet.js`, `flat.js` | from lines to a laid-out page; a photographed page put flat |
 | `convert.js`, `typeset.js`, `docx.js` | pages to a typed PDF or a Word file |
 | `pdftext.js`, `pastefix.js` | the text of typed PDFs, and pasted text that came out backwards |
 | `index.html`, `demo.js`, `worker.js` | a bare page to try it on, and an example of how the modules are used |

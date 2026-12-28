@@ -44,6 +44,8 @@
 // floating point, so a pixel can differ by one level; browser/test/compare.mjs measures what that does to the reading.
 
 import * as N from './numbers.js'
+import * as FL from './flat.js'
+import * as PN from './pagenum.js'
 
 export const DET_LIMIT_SIDE = 2048
 const DET_MIN_SIDE = 3
@@ -2444,7 +2446,7 @@ export function foldShades(g) {
   return out
 }
 
-function shadedFold(ix, B, mh, shades) {
+export function shadedFold(ix, B, mh, shades) {
   // reader.shaded_fold: where the fold lies by the picture, or null: a shade near the middle of the text, crossed by
   // next to no line, lines on both sides, running on at least FOLD_PAST line heights past the text above and below
   if (ix.length < 2) return null
@@ -2772,7 +2774,7 @@ function interp(x, xp, fp) {
   while (xp[i] < x) i++
   return fp[i - 1] + (x - xp[i - 1]) * (fp[i] - fp[i - 1]) / (xp[i] - xp[i - 1])
 }
-function solve(A, b) {                     // small dense system, partial pivoting
+export function solve(A, b) {                     // small dense system, partial pivoting
   const n = b.length, m = A.map((r, i) => [...r, b[i]])
   for (let i = 0; i < n; i++) {
     let p = i
@@ -2796,11 +2798,11 @@ function weightedFit(x, y, w, deg) {       // np.polyfit(x, y, deg, w=w): highes
 const polyval = (c, x) => c.reduce((s, v) => s * x + v, 0)
 const average = (v, w) => { let s = 0, t = 0; for (let i = 0; i < v.length; i++) { s += v[i] * w[i]; t += w[i] } return s / t }
 
-function perspective(src, dst) {           // cv2.getPerspectiveTransform as a 3 x 3 matrix, row by row
+export function perspective(src, dst) {           // cv2.getPerspectiveTransform as a 3 x 3 matrix, row by row
   const h = homography(src, dst)
   return [[h[0], h[1], h[2]], [h[3], h[4], h[5]], [h[6], h[7], h[8]]]
 }
-function inv3(m) {
+export function inv3(m) {
   const [[a, b, c], [d, e, f], [g, h, i]] = m, A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g, D = a * A + b * B + c * C
   return [[A / D, -(b * i - c * h) / D, (b * f - c * e) / D], [B / D, (a * i - c * g) / D, -(a * f - c * d) / D], [C / D, -(a * h - b * g) / D, (a * e - b * d) / D]]
 }
@@ -3936,8 +3938,8 @@ export function foot(crop, x) {
 export class Reader {
   static async create({ ort, bidi, det, rec, dict, lexicon, words, detPP, sessionOptions = {}, detTrim = true,
                         columns = true, level = true, splitRules = null, tables = false, finder = null, nastaliq = null,
-                        recMeta = null, edge = true, curved = true, kafgaf = true, checks = true, detStrip = DET_STRIP,
-                        ruled = true, shade = true, recBatch = REC_BATCH, dense = true, numbers = null }) {
+                        recMeta = null, sheet = true, edge = true, curved = true, kafgaf = true, checks = true, detStrip = DET_STRIP,
+                        ruled = true, shade = true, recBatch = REC_BATCH, dense = true, numbers = null, pageNumbers = true }) {
     const r = new Reader()
     // lines read at once, the widest setting the width for all (reader.py's REC_BATCH); another number only to measure:
     // a line's scores move in their last digits with the width it is padded to
@@ -3957,9 +3959,12 @@ export class Reader {
     // printed rules (findRules; reader.py's `ruled`): lines cut at column rules, ruled boxes read as blocks, sections
     // ended by rules; after readPage, rules: what was found on the page turned level, or null
     r.ruled = ruled; r.rules = null
+    r.pageNumbers = pageNumbers     // a number in the first or last row that the line finder missed (pagenum.js)
     r.shade = shade             // the fold of an open book looked for in the picture too (foldShades)
     // the facing page's edge cut (edgeCuts, on by default as in reader.py); after readPage, edges: [left, right]
     r.edge = edge; r.edges = [null, null]
+    // a photographed page put flat (flat.js); after readPage, flat: the map to the sheet, null on a flat page
+    r.sheet = sheet; r.flat = null
     // bent lines cut along their curve (cropCurved, on by default); core: the last page's text map
     r.curved = curved; r.core = null
     // the number checks (on by default as in reader.py): a number they doubt sets weakestDigit to NUM_DOUBT
@@ -4235,6 +4240,40 @@ export class Reader {
     N.repeated(lines)
   }
 
+  // reader._missed_numbers: page numbers the line finder missed, or cut so close that nothing could be read in them
+  // (pagenum.js): [[line, the lines it stands for]]
+  async missedNumbers(img, ink, lines, back) {
+    if (!this.pageNumbers || lines.length < 4 || !ink) return []
+    const mh = Math.max(4.0, lowMid(lines.map((l) => l.box[3] - l.box[1]))), out = []
+    const vain = lines.filter((l) => l.conf < 0.6 && l.box[2] - l.box[0] < 3 * mh)
+    lines = lines.filter((l) => !vain.includes(l))
+    if (lines.length < 4) return []
+    const core = this.core && this.core.W === img.w && this.core.H === img.h ? this.core : null
+    // in a read line's own quadrangle, and print in the finder's map: one of the two alone says little
+    const taken = (b) => {
+      const p = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]
+      if (lines.some((l) => { const q = !l.bent && PN.signRoom(b, l.quad); return q && insidePoly(q, p) })) return true
+      if (!lines.some((l) => insidePoly(l.quad, p))) return false
+      if (!core) return true
+      let q = PN.quad(b, 0)
+      if (back) q = move(q, back)
+      const [x0, y0, x1, y1] = bounds(q.map(([x, y]) => [x / core.sx, y / core.sy])).map(Math.trunc)
+      let on = 0, n = 0
+      for (let y = Math.max(0, y0); y <= Math.min(core.h - 1, y1); y++) for (let x = Math.max(0, x0); x <= Math.min(core.w - 1, x1); x++) { n++; on += core.data[y * core.w + x] }
+      return !n || on / n >= 0.2
+    }
+    for (const b of PN.find(ink, lines.map((l) => [l.box, l.text]), mh, taken)) {
+      const quads = PN.PADS.map((p) => PN.quad(b, p)), got = await this.recognize(quads.map((q) => cropQuad(img, back ? move(q, back) : q)))
+      const ls = got.map((g, i) => this.line(bounds(quads[i]), ...g, quads[i])), k = PN.vote(ls.map((l) => [l.text, l.conf, l.weakestDigit]))
+      if (k === null) continue
+      // never shown as sure: of «۲۴۹» with its 9 in shadow all that is seen reads «۲۴»
+      const l = Object.assign(ls[k], { won: true, unsure: [[0, ls[k].text.length]], weakestDigit: Math.min(ls[k].weakestDigit, NUM_DOUBT), spots: got[k].spots })
+      const holds = ({ box: o }) => b[0] < (o[0] + o[2]) / 2 && (o[0] + o[2]) / 2 < b[2] && b[1] < (o[1] + o[3]) / 2 && (o[1] + o[3]) / 2 < b[3]
+      out.push([l, vain.filter(holds)])
+    }
+    return out
+  }
+
   finish(visual) {
     let t = ''
     for (const c of this.reading(visual)) t += FOLD[c] || c
@@ -4255,10 +4294,23 @@ export class Reader {
     // reader.read_page
     progress('detect', 0, 1)
     let quads = await this.detect(img)
-    this.edges = this.edge ? edgeCuts(quads, img) : [null, null]
+    // a photographed page: its map, and the facing page's strip as the lines on the sheet show it (flat.js); it looks first
+    let strip = [null, null], drop = new Set()
+    this.flat = null
+    const map = this.sheet && this.core && this.core.W === img.w && this.core.H === img.h
+    if (map) {
+      const r = FL.find(img, quads, this.core)
+      this.flat = r.flat; strip = r.cut; drop = new Set(quads.filter((_, i) => !r.keep[i]))
+    }
+    this.edges = this.edge && (!this.flat || (strip[0] === null && strip[1] === null)) ? edgeCuts(quads, img) : [null, null]
     if (this.edges[0] !== null || this.edges[1] !== null) {
       const [left, right] = this.edges, mid = (q) => { const b = bounds(q); return (b[0] + b[2]) / 2 }
       quads = quads.filter((q) => (left === null || mid(q) > left) && (right === null || mid(q) < right))
+      if (this.flat) this.flat = FL.find(img, quads, this.core).flat
+    }
+    if (strip[0] !== null || strip[1] !== null) {
+      quads = quads.filter((q) => !drop.has(q))
+      this.edges = this.edges.map((a, i) => strip[i] ?? a)
     }
     // A turned page is put straight for everything that looks at positions: the boxes and the ink are turned, the
     // page is not searched again and the lines are still cut from the picture as given, each along its own box
@@ -4342,9 +4394,21 @@ export class Reader {
     }
     if (this.nastaliq) await this.markNastaliq(out, kept)
     if (this.numbers) await this.secondNumbers(img, out, kept, back)
+    let won = await this.missedNumbers(img, ink, out.filter((l) => !cell.get(l)), back)
+    if (won.length && this.flat) {
+      // on the sheet put flat the facing page's number stands beside the paper: not this page's
+      FL.layLines(this.flat, won.map(([l]) => l), this.core, back)
+      won = won.filter(([l]) => -mh < (l.sheet[0] + l.sheet[2]) / 2 && (l.sheet[0] + l.sheet[2]) / 2 < this.flat.shape[1] + mh)
+    }
+    out = out.filter((q) => !won.some(([, vain]) => vain.includes(q)))
     progress('order', 1, 1)
-    const rules = ink ? verticalRules(ink, out) : []
-    if (this.columns) {
+    let rules = ink ? verticalRules(ink, out) : []
+    if (this.columns && this.flat) {                         // ordered as it stands on the sheet put flat
+      let ruled
+      FL.layLines(this.flat, out, this.core, back);
+      [ruled, rules] = FL.layRules(this.flat, rl, rules, size[1], back)
+      out = readingOrder(out, rules, { width: this.flat.shape[1], text: (l) => l.text, ruled, shades: null, box: (l) => l.sheet })
+    } else if (this.columns) {
       const low = this.level ? keystone(out.map((l) => l.quad), mh) : null
       const flat = low && new Map(out.map((l) => [l, flatBox(l.quad, low)]))
       // (a keystone moves the boxes up and down only, so the picture's x is the boxes' x)
@@ -4357,6 +4421,10 @@ export class Reader {
       [this.tables, own] = dropForms(this.tables, out, out.map((l) => cell.get(l)));
       [out, this.cellOf] = inTableOrder(out, own, this.tables)
     } else this.cellOf = out.map(() => null)
+    for (const [l] of won) {
+      const i = PN.slot(out.map((q) => q.sheet || q.box), l.sheet || l.box)
+      out.splice(i, 0, l); this.cellOf.splice(i, 0, null)
+    }
     if (back) {
       for (const l of out) {                                // back to where the line stands in the picture
         l.quad = move(l.quad, back).map(([x, y]) => [Math.min(Math.max(x, 0), img.w - 1), Math.min(Math.max(y, 0), img.h - 1)])

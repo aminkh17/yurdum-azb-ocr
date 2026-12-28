@@ -10,7 +10,7 @@
 laptop or phone. It needs no graphics card, no internet connection and no account, and your document never leaves
 your device.
 
-> Status: version 1.0 is ready but not out yet: until it is, the Python package and the model files cannot be downloaded. The numbers
+> Status: version 1.0, the first release. The model files are not in this repository, they come with the release. The numbers
 > below are measured, not wished for, and they are still short of the targets.
 
 ## What it is
@@ -34,14 +34,15 @@ your device.
   every file in it is checked; with no network, `khatkhan fetch --from khatkhan-k8.zip`), then `khatkhan read page.jpg`, or `khatkhan convert scan.pdf typed.pdf` (or
   `typed.docx`, a Word file, or `typed.epub`, a book); `--nastaliq` also reads printed Nastaliq, a first version. Reading never uses the network. Unsure
   lines start with «?», unsure words and numbers are put in ⟦ ⟧.
-- **The model file itself** (ONNX), for your own app.
+- **The model file itself** (ONNX), for your own app: with the [release](https://github.com/RezaRoustaei/khatkhan/releases) and on
+  [Hugging Face](https://huggingface.co/RezaRoustaei/khatkhan).
 
 ## How good it is
 
 Not yet at its targets (99 % of characters on clean print, no number wrong without a flag). These are measurements of the
 model `khatkhan-k8` (reader `rec.onnx` sha256 `a79a712f…072728`, number reader `numbers.onnx` `f2186c4d…bdb327`, line
 finder PP-OCRv6 small `inference.onnx` `d73e0058…c9410e`), reading as `khatkhan read` does, on **khatkhan-open-test v1**: 368 pages that may
-be passed on freely, none of them trained on (it is published beside the release):
+be passed on freely, none of them trained on (it is on [Hugging Face](https://huggingface.co/datasets/RezaRoustaei/khatkhan-open-test)):
 
     python -m bench.opentest run khatkhan --model DIR
 
@@ -54,10 +55,10 @@ pages.
 | Eight Wikisource books | 96 | 1.6 [1.4-1.9] % | 1.5 % | 89.8 % | 3 of 204 |
 | A book scanned as two-page spreads | 12 | 3.2 [2.8-3.8] % | 1.5 % | 91.1 % | 0 of 10 |
 | Constitution, 1907 print | 12 | 5.9 [3.6-9.8] % | 3.4 % | 85.7 % | 0 of 6 |
-| Sur-e Esrafil, one 1909 issue | 8 | 4.2 [2.7-6.7] % | 2.6 % | 83.6 % | 2 of 30 |
+| Sur-e Esrafil, one 1909 issue | 8 | 4.1 [2.7-6.5] % | 2.5 % | 83.8 % | 2 of 30 |
 | Generated pages, as drawn | 80 | 1.3 [0.7-2.2] % | 0.7 % | 97.2 % | 8 of 1227 |
 | Generated pages, simulated scan | 80 | 6.4 [3.9-9.8] % | 3.3 % | 87.4 % | 6 of 1227 |
-| Generated pages, simulated photo | 80 | 7.8 [4.7-11.6] % | 3.2 % | 85.7 % | 9 of 1227 |
+| Generated pages, simulated photo | 80 | 7.9 [4.8-11.8] % | 3.2 % | 85.4 % | 9 of 1227 |
 
 **Numbers.** A number counts as wrong here when a digit, a thousands mark or a space in it differs from the typed text. The 5
 on the book and old-print pages were looked at beside the scan: all 5 are read as printed (three are spaced differently in the
@@ -69,7 +70,7 @@ as one. Another 383 wrong numbers there were flagged. So a flag is not a guarant
 stayed in the text as ordinary digits (2026-12-25).
 
 **Everyday pages are harder.** On the 75 printed pages of the public set PersianML (papers, forms, letters, screens, many of
-them phone photos) the lines Khatkhan gives have 4.9 % of characters wrong, but only 50.3 % of words stand in the right order; 84.0 % are
+them phone photos) the lines Khatkhan gives have 4.9 % of characters wrong, but only 50.2 % of words stand in the right order; 84.0 % are
 somewhere on the page (`python -m bench.pagesets read persianml`, 2026-12-28). The order of columns, tables and forms is the largest
 fault left. PersianML's licence allows measuring but not passing on, so it is not in the open test set.
 
@@ -82,8 +83,8 @@ fault left. PersianML's licence allows measuring but not passing on, so it is no
   newspaper's front page, and a «±» written in wide gaps. Each repair was worked out on other pages.
 - The generated pages were drawn for this test. Their scans and photos are simulated; real phone photos of pages with a known
   text are not measured yet.
-- Time, measured on 2026-12-26, before the last change to the reading order: 1.4 seconds a page (median; nine in ten under 2.4) on an Apple M6 with 4 threads, while the computer also did other work
-  (load average 9 on 12 cores; the faster of two readings of each page). In the browser on the same machine a 50-page scanned PDF
+- Time, measured on 2026-12-28 on the 368 pages: 1.1 seconds a page (median; nine in ten under 1.9) on an Apple M6 with 4 threads,
+  while the computer did a little other work (load average 5 on 12 cores; one reading of each page). In the browser on the same machine a 50-page scanned PDF
   took 4.8 seconds a page (nine in ten under 7.9). Phones are not measured yet.
 
 More in [docs/model-card.md](https://github.com/RezaRoustaei/khatkhan/blob/main/docs/model-card.md): by kind of page, other public sets, Nastaliq.

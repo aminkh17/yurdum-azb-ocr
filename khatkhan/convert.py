@@ -85,10 +85,15 @@ def read_pages(reader, scan, which: list[int], work: Path, log=print):
             cv2.imwrite(str(work / name), crop, [cv2.IMWRITE_JPEG_QUALITY, 88])
             return name
         try:
-            pg = layout_page(img, lines, width, tables=getattr(reader, "tables", None) or [], save=save)
+            pg = layout_page(img, lines, width, tables=getattr(reader, "tables", None) or [], save=save,
+                             flat=getattr(reader, "flat", None))
         except Exception as e:      # one odd page must not cost a book, nor vanish: it stays as a picture, and is named
             pg = picture_page(img, width, save)
             log(f"page {i + 1} is kept as a picture, its layout failed: {type(e).__name__}: {e}", flush=True)
+        for what, box, *text in getattr(pg, "left", None) or []:       # said, not hidden
+            where = f"at {', '.join(f'{v:.0f}' for v in box)} points"
+            log(f"page {i + 1}: " + (f"brown spots on the paper left out, {where}" if what == "spots" else
+                                     f"an ornament beside a heading, read as {text[0]}, kept as a picture and not as text, {where}"), flush=True)
         t3 = time.perf_counter()
         tmp = f.with_suffix(".tmp")
         tmp.write_text(json.dumps(dict(page=pg.to_dict(), ms=dict(load=1e3 * (t1 - t0), read=1e3 * (t2 - t1), layout=1e3 * (t3 - t2))),
@@ -121,7 +126,7 @@ def build(out: Path, work: Path, which: list[int], reg, bold, name, scan=None, s
     from khatkhan import docx, epub, pdf
     from khatkhan.document import Page, harmonise
     pages = [Page.from_dict(json.loads((work / f"page-{i + 1:04d}.json").read_text(encoding="utf-8"))["page"]) for i in which]
-    body = harmonise(pages, pdf.measurer(reg, bold))
+    body = harmonise(pages, pdf.measurer(reg, bold), apart=not searchable or out.suffix.lower() == ".docx")
     pics = lambda n: (work / n).read_bytes()  # noqa: E731
     if out.suffix.lower() == ".docx":
         docx.write(out, pages, name, body, pics, mark=mark, title=title)
@@ -134,7 +139,8 @@ def build(out: Path, work: Path, which: list[int], reg, bold, name, scan=None, s
 
             def scans(n):       # turned as the page was turned to be laid out, so the hidden text lies on its words
                 img = scan.image(which[n])[0]
-                img = level(img, pages[n].turn)[0] if pages[n].turn else img
+                turn = pages[n].flat["turn"] if pages[n].flat else pages[n].turn     # a sheet put flat: pdf.write takes its words back
+                img = level(img, turn)[0] if turn else img
                 return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 75])[1].tobytes()
         pdf.write(out, pages, reg, bold, pics, scans, mark=mark, title=title)
     return pages

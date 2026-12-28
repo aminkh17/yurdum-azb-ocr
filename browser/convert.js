@@ -9,7 +9,7 @@
 // the file as soon as the page is laid out, so only the layout (a few kilobytes a page) waits for the end, where the
 // letter sizes are settled over the whole document and the text and fonts are written: a 200-page book never holds
 // more than one page's pixels.
-import { layoutPage, picturePage, harmonise, level, HOPELESS } from './document.js'
+import { layoutPage, picturePage, harmonise, settle, level, HOPELESS } from './document.js'
 import { nastaliqReadable } from './khatkhan.js'
 import { PdfWriter, measurer } from './typeset.js'
 
@@ -36,7 +36,7 @@ export class Book {
     const boxes = []
     // a turned page is laid out on its straightened picture, and its pictures are cut from that (save's second argument)
     const save = (box, from = img) => { const name = `page-${String(n).padStart(4, '0')}-${boxes.length + 1}.jpg`; boxes.push([name, box, from]); return name }
-    let page = null, error = null
+    let page = null, error = null, read = null
     try {
       if (given) { page = given; lines = [] }
       else if (!lines) {
@@ -46,9 +46,13 @@ export class Book {
         try { lines = await this.reader.readPage(img) } finally { this.reader.findTables = was }
         // the document shows the ک/گ chooser's edition, its changed words already unsure (as khatkhan/convert.py)
         lines = lines.map((l) => (l.edition ? { ...l, text: l.edition } : l))
+        read = lines                      // only what was read just now goes with the reader's map of the page (flat.js)
       }
       ms.read = performance.now() - t; t = performance.now()
-      if (!given) page = layoutPage(img, lines.map(forLayout), widthPt, { tables: this.reader?.tables || [], save })
+      if (!given) page = layoutPage(img, lines.map((l, at) => ({ ...forLayout(l), at })), widthPt, { tables: this.reader?.tables || [], save, flat: lines === read ? this.reader?.flat : null })
+      for (const [what, box, text] of page.left || []) {
+        this.log(`page ${n}: ${what === 'spots' ? 'brown spots on the paper left out' : `an ornament beside a heading, read as ${text}, kept as a picture and not as text`}, at ${box.map(Math.round).join(', ')} points`)
+      }
     } catch (e) {
       error = e
       boxes.length = 0
@@ -64,7 +68,8 @@ export class Book {
     }
     if (this.scans) {
       // turned as the page was turned to be laid out, so the hidden text lies on its words
-      const flat = page.turn ? level(img, page.turn)[0] : img
+      // (a photo put flat is only turned level: the writer takes its words back to it)
+      const turn = page.flat ? page.flat.turn : page.turn, flat = turn ? level(img, turn)[0] : img
       this.scans.push(await this.pdf.image(await this.encode(flat, [0, 0, flat.w, flat.h], 75)))
     }
     ms.pictures = performance.now() - t
@@ -74,7 +79,7 @@ export class Book {
 
   async finish() {
     const t = performance.now()
-    this.body = harmonise(this.pages, measurer(this.regular, this.bold))
+    this.body = harmonise(this.pages, measurer(this.regular, this.bold), !this.scans)
     const parts = await this.pdf.finish(this.pages, this.pictures, this.scans)
     return { parts, ms: performance.now() - t }
   }
@@ -85,6 +90,7 @@ export class Book {
     if (!this.jpegs) throw new Error('Book was made without word: true')
     const t = performance.now()
     if (this.body == null) this.body = harmonise(this.pages, measurer(this.regular, this.bold))
+    else if (this.scans) settle(this.pages, measurer(this.regular, this.bold))      // the sizes were settled for hidden text
     const { writeDocx } = await import('./docx.js')       // loaded only when asked for: the typed PDF's path stays as it was
     const bytes = await writeDocx(this.pages, { font, body: this.body, pictures: (name) => this.jpegs[name], mark: this.mark, title: this.title })
     return { bytes, ms: performance.now() - t }

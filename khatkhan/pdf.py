@@ -319,16 +319,32 @@ def _write(f: _File, pages, regular, bold, pictures, scans, mark, title):
         if id(face) not in subs:
             subs[id(face)] = _Subset(face, f"Khatkhan{len(subs) + 1}")
         return subs[id(face)]
-    contents = []
+    contents, sizes = [], []
     for n, pg in enumerate(pages):
         H, ops, xo = pg.height, [], {}
+        # A photographed page was laid out on the sheet put flat (khatkhan/flat.py). Its scan is the photo, only turned level, and
+        # each word is hidden where it stands there, by the map's way back. Level letters, each word lifted to its height by
+        # a text rise inside one text object a line: on 32 generated photos the letters' feet lie 0.12 line heights off
+        # (90 %; 0.32 with the lines straight), and copied lines are wrong by 8.2 % in PDFium and 3.8 % in pypdf (7.5 and 8.6
+        # with the lines straight). A matrix of its own for each word gave 10.8 and 23.6; one sloping string a line 33.0
+        # and 7.0, since PDFium takes the boxes round two sloping lines for one line; the photo not turned 13.2 and 4.5.
+        way, wide = None, pg.width
+        if scans and pg.flat:
+            import numpy as np
+
+            from khatkhan.flat import Flat
+            fl = Flat.from_dict(pg.flat)
+            k = pg.width / fl.shape[1]
+            wide, H = round(fl.size[0] * k, 2), round(fl.size[1] * k, 2)
+            way = lambda x, y, fl=fl, k=k: k * fl.level(fl.to_photo(np.stack(np.broadcast_arrays(np.float64(x), y), -1) / k))  # noqa: E731
+        sizes.append((wide, H))
 
         def image(data, box):
             o, _, _ = _jpeg(f, data)
             name = f"I{len(xo) + 1}"; xo[name] = o
             ops.append(f"q {box[2] - box[0]:.2f} 0 0 {box[3] - box[1]:.2f} {box[0]:.2f} {H - box[3]:.2f} cm /{name} Do Q")
         if scans:
-            image(scans(n), [0, 0, pg.width, H])
+            image(scans(n), [0, 0, wide, H])
 
         rgb = lambda c: " ".join(f"{v / 255:.3f}" for v in c)  # noqa: E731
         if pg.ground and not scans:
@@ -389,7 +405,7 @@ def _write(f: _File, pages, regular, bold, pictures, scans, mark, title):
             runs, i = [], 0
             while i < len(ls):
                 fi, st, pen, arr, j = ls[i][2], sub(faces[ls[i][2]]), xs[i], "", i
-                while j < len(ls) and ls[j][2] == fi:
+                while j < len(ls) and ls[j][2] == fi and not (way and j > i and p.text[ls[j - 1][0]:ls[j - 1][1]] == " "):
                     a, b, _, adv, gl = ls[j]
                     d = 1000 * (xs[j] - pen) / (size * sx)          # a space's extra width, as an adjustment
                     arr += f"{-d:.0f} " if abs(d) >= 1 else ""
@@ -418,7 +434,7 @@ def _write(f: _File, pages, regular, bold, pictures, scans, mark, title):
                         arr += f"<{st.add(gl, t, adv):04X}>"
                     pen = xs[j] + round(1000 * adv) / 1000 * size * sx
                     j += 1
-                runs.append((st, xs[i] + shift, arr, pen))
+                runs.append((st, xs[i] + shift, arr, pen, pen + shift))
                 i = j
             return below, (p, runs, x, sx, ink)
 
@@ -449,7 +465,7 @@ def _write(f: _File, pages, regular, bold, pictures, scans, mark, title):
             for n, (p, runs, x, sx, _) in enumerate(laid):
                 if p.color and not scans:
                     ops.append(f"{rgb(p.color)} rg")
-                for i, (st, at, arr, pen) in enumerate(runs):
+                for i, (st, at, arr, pen, end) in enumerate(runs):
                     if CELL_GAP and len(laid) > 1:
                         gap = f"<{st.add((), CELL_GAP[0], CELL_GAP[1]):04X}>"
                         if i == 0 and n == 0:
@@ -458,7 +474,19 @@ def _write(f: _File, pages, regular, bold, pictures, scans, mark, title):
                             d = 1000 * (x - pen) / (size * sx)          # to the piece's right end
                             arr += (f"{-d:.0f} " if abs(d) >= 1 else "") + gap
                     tf = f"/{st.name} {size:.2f} Tf "
-                    ops.append(f"{tf if tf != font else ''}{sx:.4f} 0 0 1 {at:.2f} {H - p.base:.2f} Tm [{arr}] TJ")
+                    if way:
+                        o, mid = way(at, p.base), way((at + end) / 2, p.base)
+                        if i == 0:
+                            z, u = way(runs[-1][4], p.base), way(at, p.base - size)
+                            wx, tall = (z[0] - o[0]) / max(runs[-1][4] - at, 0.1), (o[1] - u[1]) / size
+                            foot, was = (o[1] + z[1]) / 2, o[0]
+                            ops.append(f"{tf if tf != font else ''}{sx * wx:.4f} 0 0 {tall:.4f} {o[0]:.2f} {H - foot:.2f} Tm")
+                            font = tf
+                        jump = 1000 * (o[0] - was) / (size * sx * wx)
+                        ops.append(f"{tf if tf != font else ''}{(foot - mid[1]) / tall:.2f} Ts [{-jump:.0f} {arr}] TJ")
+                        was = o[0] + (end - at) * wx
+                    else:
+                        ops.append(f"{tf if tf != font else ''}{sx:.4f} 0 0 1 {at:.2f} {H - p.base:.2f} Tm [{arr}] TJ")
                     font = tf
                 if p.color and not scans:
                     ops.append("0 g")
@@ -551,9 +579,9 @@ def _write(f: _File, pages, regular, bold, pictures, scans, mark, title):
                             f"/DescendantFonts [{cid} 0 R] /ToUnicode {tu} 0 R >>")
     fonts = " ".join(f"/{k} {v} 0 R" for k, v in res.items())
     tree = len(f.at) + len(pages) + 1
-    kids = [f.add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {pg.width:.2f} {pg.height:.2f}] /Contents {c} 0 R /Resources "
+    kids = [f.add(f"<< /Type /Page /Parent {tree} 0 R /MediaBox [0 0 {w:.2f} {h:.2f}] /Contents {c} 0 R /Resources "
                   f"<< /Font << {fonts} >> /XObject << {' '.join(f'/{k} {v} 0 R' for k, v in xo.items())} >> >> >>")
-            for pg, (c, xo) in zip(pages, contents)]
+            for (w, h), (c, xo) in zip(sizes, contents)]
     f.add(f"<< /Type /Pages /Count {len(kids)} /Kids [{' '.join(f'{k} 0 R' for k in kids)}] >>")
     root = f.add(f"<< /Type /Catalog /Pages {tree} 0 R /Lang (fa) /ViewerPreferences << /Direction /R2L >> >>")
     info = f.add(f"<< /Title <FEFF{title.encode('utf-16-be').hex().upper()}> /Producer (Khatkhan) >>")

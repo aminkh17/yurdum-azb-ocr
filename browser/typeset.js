@@ -18,6 +18,7 @@
 // Faces and shaping
 
 import { hasRtl } from './document.js'
+import { Flat } from './flat.js'
 import { UP, drawnDigits } from './numbers.js'
 
 let bidiLib = null
@@ -495,9 +496,9 @@ export class PdfWriter {
     }
     const fonts = Object.entries(res).map(([k, v]) => `/${k} ${v} 0 R`).join(' ')
     const tree = this.at.length + pages.length + 1
-    const kids = pages.map((pg, i) => {
-      const [c, xo] = contents[i]
-      return this.add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 ${f2(pg.width)} ${f2(pg.height)}] /Contents ${c} 0 R /Resources ` +
+    const kids = pages.map((_, i) => {
+      const [c, xo, w, h] = contents[i]
+      return this.add(`<< /Type /Page /Parent ${tree} 0 R /MediaBox [0 0 ${f2(w)} ${f2(h)}] /Contents ${c} 0 R /Resources ` +
                       `<< /Font << ${fonts} >> /XObject << ${Object.entries(xo).map(([k, v]) => `/${k} ${v} 0 R`).join(' ')} >> >> >>`)
     })
     this.add(`<< /Type /Pages /Count ${kids.length} /Kids [${kids.map((k) => `${k} 0 R`).join(' ')}] >>`)
@@ -514,14 +515,22 @@ export class PdfWriter {
   }
 
   async page(pg, pictures, scan = null) {
-    const H = pg.height, ops = [], xo = {}
+    const ops = [], xo = {}
+    // a photographed page was laid out on the sheet put flat; its scan is the photo turned level, and each word is hidden
+    // where it stands there, by the map's way back (pdf.py says what was tried)
+    let H = pg.height, wide = pg.width, way = null
+    if (scan && pg.flat) {
+      const fl = new Flat(pg.flat), k = pg.width / fl.shape[1]
+      wide = fl.size[0] * k; H = fl.size[1] * k
+      way = (x, y) => fl.level(fl.toPhoto([x / k, y / k])).map((v) => v * k)
+    }
     const image = (ref, box) => {
       if (!ref) return
       const name = `I${Object.keys(xo).length + 1}`
       xo[name] = ref[0]
       ops.push(`q ${f2(box[2] - box[0])} 0 0 ${f2(box[3] - box[1])} ${f2(box[0])} ${f2(H - box[3])} cm /${name} Do Q`)
     }
-    if (scan) image(scan, [0, 0, pg.width, H])
+    if (scan) image(scan, [0, 0, wide, H])
     if (pg.ground && pg.ground.length && !scan) ops.push(`q ${rgb(pg.ground)} rg 0 0 ${f2(pg.width)} ${f2(H)} re f Q`)
 
     // one piece: [what is drawn under its letters: [[operators, box]], where its letters go for `strings`]; the first
@@ -585,7 +594,7 @@ export class PdfWriter {
         for (let i = 0; i < ls.length;) {
           const fi = ls[i][2], st = this.sub(faces[fi])
           let pen = xs[i], arr = '', j = i
-          while (j < ls.length && ls[j][2] === fi) {
+          while (j < ls.length && ls[j][2] === fi && !(way && j > i && p.text.slice(ls[j - 1][0], ls[j - 1][1]) === ' ')) {
             const [a, b, , adv, gl] = ls[j]
             const d = 1000 * (xs[j] - pen) / (size * sx)          // a space's extra width, as an adjustment
             arr += Math.abs(d) >= 1 ? `${(-d).toFixed(0)} ` : ''
@@ -613,7 +622,7 @@ export class PdfWriter {
             pen = xs[j] + Math.round(1000 * adv) / 1000 * size * sx
             j++
           }
-          runs.push([st, xs[i] + shift, arr, pen])
+          runs.push([st, xs[i] + shift, arr, pen, pen + shift])
           i = j
         }
         return [below, [p, runs, x, sx, ink]]
@@ -626,11 +635,11 @@ export class PdfWriter {
     const strings = (laid, size) => {
       if (!laid.length) return
       ops.push('BT' + (scan ? ' 3 Tr' : ''))
-      let font = null
+      let font = null, wx = 1, tall = 1, foot = 0, was = 0
       laid.forEach(([p, runs, x, sx], n) => {
         const colour = p.color && p.color.length && !scan
         if (colour) ops.push(`${rgb(p.color)} rg`)
-        runs.forEach(([st, at, arr0, pen], i) => {
+        runs.forEach(([st, at, arr0, pen, end], i) => {
           let arr = arr0
           if (cellGap && laid.length > 1) {
             const c = st.add([], cellGap[0], cellGap[1]), gap = `<${c.toString(16).toUpperCase().padStart(4, '0')}>`
@@ -641,7 +650,19 @@ export class PdfWriter {
             }
           }
           const tf = `/${st.name} ${f2(size)} Tf `
-          ops.push(`${tf !== font ? tf : ''}${sx.toFixed(4)} 0 0 1 ${f2(at)} ${f2(H - p.base)} Tm [${arr}] TJ`)
+          if (way) {                                // each word lifted to its height on the photo (pdf.py)
+            const o = way(at, p.base), mid = way((at + end) / 2, p.base)
+            if (i === 0) {
+              const last = runs[runs.length - 1][4], z = way(last, p.base), u = way(at, p.base - size)
+              wx = (z[0] - o[0]) / Math.max(last - at, 0.1); tall = (o[1] - u[1]) / size
+              foot = (o[1] + z[1]) / 2; was = o[0]
+              ops.push(`${tf !== font ? tf : ''}${(sx * wx).toFixed(4)} 0 0 ${tall.toFixed(4)} ${f2(o[0])} ${f2(H - foot)} Tm`)
+              font = tf
+            }
+            const jump = 1000 * (o[0] - was) / (size * sx * wx)
+            ops.push(`${tf !== font ? tf : ''}${f2((foot - mid[1]) / tall)} Ts [${(-jump).toFixed(0)} ${arr}] TJ`)
+            was = o[0] + (end - at) * wx
+          } else ops.push(`${tf !== font ? tf : ''}${sx.toFixed(4)} 0 0 1 ${f2(at)} ${f2(H - p.base)} Tm [${arr}] TJ`)
           font = tf
         })
         if (colour) ops.push('0 g')
@@ -715,6 +736,6 @@ export class PdfWriter {
         flow(seq, lines(seq.filter((p) => !Array.isArray(p)), b.size), b.size, b.bold)
       } else rows(b.rows, b.size, b.bold)
     }
-    return [await this.stream(new TextEncoder().encode(ops.join('\n'))), xo]
+    return [await this.stream(new TextEncoder().encode(ops.join('\n'))), xo, wide, H]
   }
 }

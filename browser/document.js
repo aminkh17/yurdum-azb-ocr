@@ -17,6 +17,8 @@
 
 import { raisedIn } from './numbers.js'
 import { findSheet, onEdge } from './sheet.js'
+import { flatten, offPage } from './flat.js'
+import { lineEnds, margins } from './even.js'
 import { pageAngle, MIN_TURN, move, findRules as findDrawn, rulesWithout, boxOf, adaptiveInk, morph1d, inkRuns } from './khatkhan.js'
 
 export const HOPELESS = 0.6      // a line scored under this is kept as a picture of the scan: a logo or ruined print, not text
@@ -282,9 +284,10 @@ function tighten(ink, box) {
   return [[x0 + cols[0], y0 + rows[0], x0 + cols[cols.length - 1] + 1, y0 + rows[rows.length - 1] + 1], y0 + base + 1]
 }
 
-function bullet(ink, box, text) {
+function bullet(ink, box, text, solid = false) {
   // the box of a list's bullet that the line finder took into the line and the reader passed over: a small round
-  // thing alone at the right end, half way up. Its ink would otherwise count as the line's width.
+  // thing alone at the right end, half way up. Its ink would otherwise count as the line's width. solid: half of its
+  // square is ink at least, or it is a small word («به» at the start of a paragraph passes for a dot)
   const [x0, y0, x1, y1] = box.map(trunc)
   const sub = crop(ink, x0, y0, x1, y1), h = y1 - y0
   if (!text || !(isAlpha(text[0]) || '«("'.includes(text[0])) || sub.w < 3 * h || h < 8) return null
@@ -301,7 +304,211 @@ function bullet(ink, box, text) {
   if (!ys.length) return null         // print too faint for the ink mask
   const w = n - a, t = ys[ys.length - 1] - ys[0] + 1, mid = (ys[0] + ys[ys.length - 1]) / 2
   if (a - g < 0.35 * h || !(0.1 * h <= w && w <= 0.6 * h) || t > 1.6 * w || w > 1.6 * t || !(0.25 * h < mid && mid < 0.85 * h)) return null
+  if (solid) {
+    let s = 0
+    for (let y = ys[0]; y <= ys[ys.length - 1]; y++) for (let x = a + 1; x < n + 1; x++) s += sub.data[y * sub.w + x]
+    if (s < 0.5 * t * w) return null
+  }
   return [x0 + a + 1, y0 + ys[0], x0 + n + 1, y0 + ys[ys.length - 1] + 1]
+}
+
+// document._shorter: the line with `text`, its own from the character `start` on, every place in it moved along
+function shorter(l, text, start) {
+  const n = text.length
+  return { ...l, text, unsure: (l.unsure || []).filter(([a, b]) => b > start && a - start < n).map(([a, b]) => [Math.max(0, a - start), Math.min(n, b - start)]),
+    raised: (l.raised || []).map(([a, ...q]) => [Math.min(n, Math.max(0, a - start)), ...q]) }
+}
+
+const isSpace = (c) => /^\s+$/u.test(c)
+// what an ornament is read as: a sign or the round zero, never another digit or a letter (document.SIGN)
+const SIGN = /^(?:[^\p{L}\p{N}\s]|[_۰٠0])$/u
+
+function withoutRules(ink, rules, boxes, mh) {
+  // the ink less the level rules that run along the whole of a line's box (document._without_rules)
+  const H = ink.h, W = ink.w, n = Math.max(24, trunc(1.2 * mh))
+  let out = ink
+  for (const r of rules) {
+    if (r[2] - r[0] <= r[3] - r[1]) continue
+    for (const b of boxes) {
+      if (overlap(r[0], r[2], b[0], b[2]) < 0.9 * (b[2] - b[0]) || overlap(r[1] - 2, r[3] + 2, b[1], b[3]) <= 0) continue
+      const ya = Math.max(0, trunc(r[1]) - 2), yb = Math.min(H, trunc(r[3]) + 3), xa = Math.max(0, trunc(b[0]) - n), xb = Math.min(W, trunc(b[2]) + n)
+      if (yb <= ya || xb <= xa) continue
+      // long level runs of ink only: a letter's foot that reaches the rule stays
+      const w = xb - xa + 2 * n, h = yb - ya + 2, P = { w, h, data: new Uint8Array(w * h) }
+      for (let y = ya; y < yb; y++) P.data.set(ink.data.subarray(y * W + xa, y * W + xb), (y - ya + 1) * w + n)
+      const m = dilate(closing(opening(P, n, 1), n, 1), 1, 3)
+      if (out === ink) out = { w: W, h: H, data: new Uint8Array(ink.data) }
+      const u = Math.max(0, trunc(b[0]) - 1), v = Math.min(W, trunc(b[2]) + 2)
+      for (let y = ya; y < yb; y++) for (let x = u; x < v; x++) if (m.data[(y - ya + 1) * w + n + x - xa]) out.data[y * W + x] = 0
+    }
+  }
+  return out
+}
+
+// of the line's ink height: the white between letters and an ornament, and how much wider than the signs read there it is
+const APART = 0.18, WIDER = 0.6
+
+function headings(boxes, rules, mh) {
+  // for each line's box: [x0, x1] of its column's text when the line has the place of a heading, else null
+  // (document._headings): only such a line may lose what an ornament was read as
+  const n = boxes.length, yc = boxes.map((b) => (b[1] + b[3]) / 2)
+  return boxes.map((b, i) => {
+    if (boxes.some((c, j) => j !== i && sameRow(b, c))) return null
+    const mine = [...boxes.keys()].filter((j) => j !== i && overlap(b[0], b[2], boxes[j][0], boxes[j][2]) > 0).sort((p, q) => yc[p] - yc[q])
+    const over = mine.filter((j) => yc[j] < yc[i]), under = mine.filter((j) => yc[j] > yc[i])
+    if (!over.length || !under.length) return null
+    // the text it heads, or the text over it: the lines next to it that are nearly as wide as the widest of them
+    let wide = null, some
+    for (some of [under.slice(0, 10), over.slice(-10)]) {
+      const most = Math.max(...some.map((j) => boxes[j][2] - boxes[j][0])), w = some.filter((j) => boxes[j][2] - boxes[j][0] >= 0.85 * most)
+      if (w.length >= 2 && most >= 8 * mh) { wide = w; break }
+    }
+    if (!wide) return null
+    const steps = some.slice(1).map((q, j) => [some[j], q]).filter(([p, q]) => !sameRow(boxes[p], boxes[q])).map(([p, q]) => yc[q] - yc[p]).sort((p, q) => p - q)
+    const pitch = steps.length ? Math.max(mh, steps[steps.length >> 1]) : 1.5 * mh
+    const white = (j) => {
+      const lo = Math.min(yc[i], yc[j]), hi = Math.max(yc[i], yc[j])
+      return hi - lo >= 1.2 * pitch || rules.some((r) => r[2] - r[0] > r[3] - r[1] && lo < (r[1] + r[3]) / 2 && (r[1] + r[3]) / 2 < hi &&
+        overlap(r[0], r[2], b[0], b[2]) > 0.5 * (b[2] - b[0]))
+    }
+    return white(over[over.length - 1]) && white(under[0]) ? [0, 2].map((k) => median(wide.map((j) => boxes[j][k]))) : null
+  })
+}
+
+function central(col, u, v, p, q) {
+  // a heading's letters, u to v, in a line from p to q: short beside the column, clear of its edges, in its middle (document._central)
+  const w = col[1] - col[0], mid = (col[0] + col[1]) / 2
+  return v - u <= 0.7 * w && Math.min(u - col[0], col[1] - v) >= 0.12 * w && (Math.abs((u + v) / 2 - mid) <= 0.08 * w || Math.abs((p + q) / 2 - mid) <= 0.04 * w)
+}
+
+function mayBe(c, w, t, h) {
+  // could ink w wide and t tall be the sign or the letter that was read there, in a line h tall (document._may_be)?
+  if ('-–—ـ_'.includes(c)) return t <= 0.3 * h
+  if ('.،,·•۰٠0'.includes(c)) return w <= 0.45 * h && t <= 0.55 * h
+  if (isAlpha(c)) return w <= 1.3 * h && t >= 0.2 * h
+  return w <= 0.7 * h
+}
+
+function beside(ink, box, l, col = null) {
+  // { sides: [the ink box left of the letters or null, right of them], text: without what was read there, off: characters taken off its
+  // start and its end }: ink that stands apart from the outermost letters, where nothing or only signs were read, is an
+  // ornament of however many pieces (document._beside). Nothing read is taken off a line that is no heading (col:
+  // headings), nor when the ink next to the letters can be what was read there: in doubt the text stays
+  const none = { sides: [null, null], text: l.text, off: [0, 0] }
+  const [x0, y0, x1, y1] = box.map(trunc), sub = crop(ink, x0, y0, x1, y1), h = y1 - y0, spots = l.spots
+  if (!spots || !spots.length || h < 8 || sub.w < 1.5 * h) return none
+  const lx = l.box[0], lw = l.box[2] - l.box[0], at = [], ends = new Set([0])
+  for (const [c, u] of spots) if (isSpace(c)) ends.add(at.length); else at.push([c, lx + u * lw - x0])
+  ends.add(at.length)
+  // a zero in a number with another digit is a digit («673.000.000»)
+  const number = new Set(), text = at.map(([c]) => [...c][0])
+  for (let a = 0; a < text.length; a++) {
+    if (!DIGIT.test(text[a])) continue
+    let b = a + 1
+    while (b < text.length && (DIGIT.test(text[b]) || '.,:/٫٬،-'.includes(text[b]))) b++
+    if (text.slice(a, b).some((c) => !'۰٠0'.includes(c))) for (let i = a; i < b; i++) number.add(i)
+    a = b - 1
+  }
+  // and a letter alone between two spaces is what some ornaments are read as («ه» for a ring and an arrow)
+  const lone = new Set(at.map((_, i) => i).filter((i) => /^\p{L}+$/u.test(at[i][0]) && ends.has(i) && ends.has(i + 1)))
+  const solid = at.filter(([c], i) => number.has(i) || (!lone.has(i) && !SIGN.test(c))).map(([, x]) => x)
+  if (!solid.length) return none
+  const on = []
+  for (let x = 0; x < sub.w; x++) { let s = 0; for (let y = 0; y < sub.h; y++) s += sub.data[y * sub.w + x]; if (s >= Math.max(1, 0.04 * h)) on.push(x) }
+  if (!on.length) return none
+  const a = [on[0]], b = []                      // the groups of ink, left to right
+  for (let i = 1; i < on.length; i++) if (on[i] - on[i - 1] > APART * h) { b.push(on[i - 1] + 1); a.push(on[i]) }
+  b.push(on[on.length - 1] + 1)
+  const rowsOf = (u, v) => { let t = -1, e = -1; for (let y = 0; y < sub.h; y++) for (let x = u; x < v; x++) if (sub.data[y * sub.w + x]) { if (t < 0) t = y; e = y; break } return [t, e] }
+  // each letter's own group is the nearest: wide-set digits are read a little beside themselves
+  const near = (x) => { let g = 0, d = Infinity; a.forEach((_, i) => { const v = Math.max(0, a[i] - x, x - b[i]); if (v < d) { d = v; g = i } }); return g }
+  // a colon or a bracket whose ink has the size of one is one («شغل :», «( ۱ )»), whatever stands beyond it
+  for (const [c, x] of at) {
+    if (!':؛()[]'.includes(c)) continue
+    const g = near(x), [y, z] = rowsOf(a[g], b[g]), t = z - y + 1, w = b[g] - a[g]
+    if (':؛'.includes(c) ? w <= 0.35 * h && t > 1.5 * w : w <= 0.5 * h && t > 1.8 * w) solid.push(x)
+  }
+  const mine = solid.map(near), e = 0.15 * h, tall = (g) => { const [y, z] = rowsOf(a[g], b[g]); return z - y + 1 }
+  let first = Math.min(...mine), last = Math.max(...mine)
+  // and so is each sign or lone letter next to them, outwards, as long as the ink can be it
+  const read = new Map()
+  for (const [i, [, x]] of at.entries()) { const g = near(x); if (!read.has(g)) read.set(g, []); read.get(g).push(text[i]) }
+  const fits = (g) => read.has(g) && read.get(g).some((c) => mayBe(c, b[g] - a[g], tall(g), h))
+  // a dot the reader passed over («. . .») does not end them
+  const dot = (g) => !read.has(g) && b[g] - a[g] <= 0.3 * h && tall(g) <= 0.3 * h
+  while (first > 0 && (fits(first - 1) || (first > 1 && dot(first - 1) && fits(first - 2)))) first--
+  while (last < a.length - 1 && (fits(last + 1) || (last < a.length - 2 && dot(last + 1) && fits(last + 2)))) last++
+  const heads = col && central(col, x0 + a[first], x0 + b[last], x0 + a[0], x0 + b[b.length - 1])
+  const sides = [null, null], off = [0, 0]
+  for (const [k, [u, v]] of [[0, first], [last + 1, a.length]].entries()) {
+    if (u === v) continue
+    const p = a[u], q = b[v - 1]
+    const there = at.map((_, i) => i).filter((i) => { const x = at[i][1], g = near(x); return (p - e <= x && x <= q + e) || (u <= g && g < v) })
+    if (there.length && !heads) continue
+    let signs = there.length, one = there.filter((i) => lone.has(i)).length
+    const dashes = there.filter((i) => '-–—ـ_'.includes(text[i])).length
+    // a dash is as long as it likes, a letter twice as wide as a sign; the blank of a form is long, level and thin
+    let blank = 0
+    for (let g = u; g < v; g++) if (b[g] - a[g] > 0.3 * h && tall(g) <= 0.15 * h) blank += b[g] - a[g]
+    if (q - p - blank - (0.45 * (signs + one) + 1.2 * dashes) * h < WIDER * h) continue
+    // the signs read there go with it: from the text's start for what stands right of the letters, else from its end
+    const t = k === 1 ? [...l.text] : [...l.text].reverse()
+    let n = 0
+    while (signs && n < t.length && (isSpace(t[n]) || SIGN.test(t[n]) || (one && isAlpha(t[n]) && n + 1 < t.length && isSpace(t[n + 1])))) {
+      if (!isSpace(t[n])) signs--
+      if (isAlpha(t[n])) one--
+      n++
+    }
+    if (signs) continue         // the text's end is not what was read on this ink: in doubt it stays
+    while (n && n < t.length && isSpace(t[n])) n++
+    const [top, bot] = rowsOf(p, q)
+    sides[k] = [x0 + p, y0 + top, x0 + q, y0 + bot + 1]
+    off[1 - k] = t.slice(0, n).join('').length
+  }
+  return off[0] + off[1] < l.text.length ? { sides, text: l.text.slice(off[0], l.text.length - off[1]), off } : none
+}
+
+const TWINS = 0.6                // how much of their ink two ornaments share, laid on each other as they are or mirrored
+
+function ornaments(ink, box, text) {
+  // the boxes of the two ornaments a heading stands between, or none (document._ornaments)
+  const [x0, y0, x1, y1] = box.map(trunc), sub = crop(ink, x0, y0, x1, y1), h = y1 - y0
+  if (h < 8 || sub.w < 3 * h || !text || !isAlpha(text[0]) || !isAlpha(text[text.length - 1])) return []
+  const on = []
+  for (let x = 0; x < sub.w; x++) { let s = 0; for (let y = 0; y < sub.h; y++) s += sub.data[y * sub.w + x]; if (s >= Math.max(1, 0.04 * h)) on.push(x) }
+  const gaps = on.slice(1).map((x, i) => x - on[i]), words = text.split(/\s+/).filter(Boolean)
+  const cut = [...gaps.keys()].filter((i) => gaps[i] > 0.33 * h)
+  if (cut.length < 2 || (words.length > 1 && words[0] === words[words.length - 1])) return []
+  const c0 = cut[0], c1 = cut[cut.length - 1]
+  if (Math.min(gaps[c0], gaps[c1]) < 1.25 * Math.max(0, ...gaps.slice(c0 + 1, c1))) return []
+  // no more groups of ink than words read: the outer two are words themselves
+  const wide = Math.min(0.33 * h, 0.5 * Math.min(gaps[c0], gaps[c1]))
+  if (gaps.filter((g) => g > wide).length + 1 <= words.length) return []
+  const ends = [[on[0], on[c0] + 1], [on[c1 + 1], on[on.length - 1] + 1]], [wa, wb] = ends.map(([u, v]) => v - u), inner = on[c1] + 1 - on[c0 + 1]
+  if (Math.min(wa, wb) < 0.4 * h || Math.max(wa, wb) > 1.25 * Math.min(wa, wb) || Math.max(wa, wb) > 4 * h || inner < h) return []
+  const out = [], own = []
+  for (const [u, v] of ends) {
+    let top = -1, bot = -1
+    for (let y = 0; y < sub.h; y++) for (let x = u; x < v; x++) if (sub.data[y * sub.w + x]) { if (top < 0) top = y; bot = y; break }
+    own.push(crop(sub, u, top, v, bot + 1)); out.push([x0 + u, y0 + top, x0 + v, y0 + bot + 1])
+  }
+  if (Math.max(own[0].h, own[1].h) > 1.25 * Math.min(own[0].h, own[1].h)) return []
+  const S = 16, [p, q] = own.map((o) => shrunk(o, S))
+  const alike = (f) => { let a = 0, b = 0; for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) { const u = p[y * S + x], v = q[y * S + f(x)]; a += Math.min(u, v); b += Math.max(u, v) } return a / Math.max(1 / 255, b) }
+  return Math.max(alike((x) => x), alike((x) => S - 1 - x)) >= TWINS ? out : []
+}
+
+function shrunk(m, S) {                          // the share of ink in each cell of an S x S grid laid over a mask
+  const out = new Float64Array(S * S), fx = m.w / S, fy = m.h / S
+  for (let j = 0; j < S; j++) for (let i = 0; i < S; i++) {
+    let s = 0
+    for (let y = Math.floor(j * fy); y < Math.min(m.h, (j + 1) * fy); y++) {
+      const wy = Math.min(y + 1, (j + 1) * fy) - Math.max(y, j * fy)
+      for (let x = Math.floor(i * fx); x < Math.min(m.w, (i + 1) * fx); x++) if (m.data[y * m.w + x]) s += wy * (Math.min(x + 1, (i + 1) * fx) - Math.max(x, i * fx))
+    }
+    out[j * S + i] = s / fx / fy
+  }
+  return out
 }
 
 function coloured(c) {                           // a printed colour, not grey, nor the yellow or brown of old paper
@@ -310,8 +517,17 @@ function coloured(c) {                           // a printed colour, not grey, 
 }
 const toRgb = (c) => c.map((v) => trunc(v))
 
-function colours(img, box, page) {
-  // (ink, ground) of a line, each empty when it is ordinary: black on the page's own paper
+// In colour beside `by`, the paper under the same light: a warm lamp makes black print brown, but against the paper's
+// own share of each colour it is black (document._tinted)
+const TINT = 0.3
+function tinted(c, by) {
+  const r = c.map((v, i) => v / Math.max(1, by[i]))
+  return Math.max(...r) - Math.min(...r) > TINT
+}
+
+function colours(img, box, page, photo = false) {
+  // (ink, ground) of a line, each empty when it is ordinary: black on the page's own paper. photo: the light is not the
+  // scanner's white, so a colour is told against the paper beside it
   const [x0, y0, x1, y1] = box.map(trunc)
   const sub = crop(img, Math.max(0, x0), Math.max(0, y0), x1, y1)
   const n = sub.w * sub.h
@@ -335,6 +551,10 @@ function colours(img, box, page) {
   const core = letters.filter((_, k) => (light ? ll[k] >= cut : ll[k] <= cut))   // without the soft edges
   const med = (ix) => [0, 1, 2].map((c) => { const v = new Uint8Array(ix.length); for (let k = 0; k < ix.length; k++) v[k] = d[3 * ix[k] + c]; return medianU8(v) })
   const ink = med(core), ground = med(rest)
+  if (photo) {
+    const k = Math.max(...ground) / Math.max(1, ...page), lit = page.map((v) => v * k), off = tinted(ground, lit)
+    return [tinted(ink, off ? lit : ground) || (light && off) ? toRgb(ink) : [], off ? toRgb(ground) : []]
+  }
   const other = coloured(ground) && Math.max(...[0, 1, 2].map((c) => Math.abs(ground[c] - page[c]))) > 40
   return [coloured(ink) || (light && (other || coloured(page))) ? toRgb(ink) : [], other ? toRgb(ground) : []]
 }
@@ -397,8 +617,9 @@ export function toRows(pieces) {
         // the right one is read first, but with no Persian letter in either the left one is
         const [f, g] = hasRtl(q.text + p.text) ? [q, p] : [p, q]
         const n = f.text.length + 1
-        cur[cur.length - 1] = [piece(f.text + ' ' + g.text, union([q.box, p.box]), [...f.unsure, ...g.unsure.map(([a, b]) => [a + n, b + n])],
-                                     big.base, big.color, big.ground), union([qb, db])]
+        const one = piece(f.text + ' ' + g.text, union([q.box, p.box]), [...f.unsure, ...g.unsure.map(([a, b]) => [a + n, b + n])], big.base, big.color, big.ground)
+        if (f.from && g.from) one.from = [...f.from, ...g.from.map(([l, a, b]) => [l, a + n, b + n])]
+        cur[cur.length - 1] = [one, union([qb, db])]
       } else cur.push([p, db])
       continue
     }
@@ -573,10 +794,42 @@ export function findRules(g, ink, boxes, mh, dark = null) {
 // Boxes of what is printed but is not text: the ink outside every line box and rule, joined over two line heights, at
 // least 4 line heights each way. A dark band along the edge of the scan (binding shadow, the facing page) is not a
 // picture: it touches the edge and is narrow or nearly all dark.
+// stains: what is surely nothing but brown spots of old paper (onlySpots) is no picture either; its box is added there.
 // limit (darkOf): how dark a printed line is at least; with it, what is much fainter than the letters is no picture.
 // Its box is added to `pale`.
 // typed: the boxes of the lines that will be set as type, which a picture is cut clear of.
-export function findPictures(g, ink, lines, rules, mh, limit = null, pale = null, typed = null) {
+// document.follow_rules: the level rules of a photographed page with their ends where their ink ends
+export function followRules(ink, rules, mh) {
+  const { w: W, h: H, data: d } = ink, thick = Math.max(4, trunc(0.12 * mh)), out = [], level = (r) => r[2] - r[0] > r[3] - r[1]
+  // of the ink in column x between rows a and b, the row nearest to y (the upper of two), or null
+  const nearest = (x, a, b, y) => { let n = null; for (let i = a; i < b; i++) if (d[i * W + x] && (n === null || Math.abs(i - y) < Math.abs(n - y))) n = i; return n }
+  for (let r of rules) {
+    r = [...r]
+    if (level(r)) for (const [k, step] of [[0, -1], [2, 1]]) {
+      let x = trunc(r[k]) - (k === 2 ? 1 : 0), y = (r[1] + r[3]) / 2, miss = 0
+      // where its ink is at this end: a rule a little aslant ends above or below its middle
+      const near = nearest(Math.min(W - 1, Math.max(0, x)), Math.max(0, trunc(y - 0.3 * mh)), Math.min(H, trunc(y + 0.3 * mh) + 1), y)
+      if (near !== null) y = near
+      let last = x
+      while (miss <= 0.3 * mh && 0 <= x + step && x + step < W) {
+        x += step
+        const on = nearest(x, Math.max(0, trunc(y) - 2), Math.min(H, trunc(y) + 3), y)
+        if (on === null) { miss++; continue }
+        let p = on, q = on
+        while (p > 0 && d[(p - 1) * W + x] && q - p <= thick) p--
+        while (q < H - 1 && d[(q + 1) * W + x] && q - p <= thick) q++
+        if (q - p >= thick) { miss++; continue }
+        y = (p + q) / 2; last = x; miss = 0
+      }
+      r[k] = k === 0 ? Math.min(r[0], last) : Math.max(r[2], last + 1)
+    }
+    // a second piece of the same rule reaches the same ends now
+    if (!(level(r) && out.some((q) => level(q) && Math.abs(r[1] + r[3] - q[1] - q[3]) < 0.6 * mh && Math.abs(r[0] - q[0]) < mh && Math.abs(r[2] - q[2]) < mh))) out.push(r)
+  }
+  return out
+}
+
+export function findPictures(g, ink, lines, rules, mh, limit = null, pale = null, typed = null, stains = null, img = null) {
   const H = ink.h, W = ink.w, f = Math.max(1, trunc(mh / 8))
   const m = new Uint8Array(ink.data)
   const gm = g.median ?? (g.median = medianU8(g.data))
@@ -621,11 +874,53 @@ export function findPictures(g, ink, lines, rules, mh, limit = null, pale = null
       while (n && (a += hist[v]) < 0.1 * n) v++
       if (FAINT && n && gm - v < FAINT * 2 * (gm - limit)) { if (pale) pale.push(b); continue }
     }
+    if (stains && img && onlySpots(img, { w: W, h: H, data: m }, b, mh)) { stains.push(b); continue }
     const c = CLEAR ? clearOf(b, typed || lines, mh) : b
     // what is left of a cut picture is kept down to one line height each way (document.find_pictures)
     if (c && c[2] - c[0] >= mh && c[3] - c[1] >= mh) out.push(c)
   }
   return out
+}
+
+const SPOTS = 12                 // spots at least, before a patch can be a stain
+
+function onlySpots(img, ink, b, mh) {
+  // is this patch nothing but the brown spots that age and damp leave in paper (document._spots)
+  if (img.c !== 3) return false
+  const [x0, y0, x1, y1] = b.map(trunc), sub = crop(img, x0, y0, x1, y1), m = crop(ink, x0, y0, x1, y1), d = sub.data
+  const [st, lab] = components(m, true), seen = [...st.keys()].filter((i) => i && st[i][4] >= 4)      // less than that is the scan's grain
+  let area = 0, most = 0, odd = 0
+  for (const i of seen) {
+    const [, , w, h, a] = st[i], long = Math.max(w, h)
+    area += a; most = Math.max(most, long)
+    if (long >= 5 && (long > 2.2 * Math.min(w, h) || a < 0.4 * w * h)) odd++         // a smaller one has no shape
+  }
+  if (seen.length < SPOTS || area > 0.07 * m.data.length || most > 0.6 * mh || odd > 0.08 * seen.length) return false
+  // the paper's share of each colour that each spot keeps: brown takes blue away first and red last
+  const n = new Float64Array(st.length), sum = [0, 1, 2].map(() => new Float64Array(st.length)), hist = [0, 1, 2].map(() => new Float64Array(256))
+  let bare = 0
+  for (let i = 0; i < m.data.length; i++) {
+    if (!m.data[i]) { bare++; for (let c = 0; c < 3; c++) hist[c][d[3 * i + c]]++ } else { n[lab[i]]++; for (let c = 0; c < 3; c++) sum[c][lab[i]] += d[3 * i + c] }
+  }
+  const mid = (t) => { const at = (k) => { let a = 0; for (let v = 0; v < 256; v++) { a += t[v]; if (a > k) return v } return 255 }; return bare % 2 ? at((bare - 1) / 2) : (at(bare / 2 - 1) + at(bare / 2)) / 2 }
+  const paper = hist.map((t) => Math.max(1, mid(t))), share = (i, c) => sum[c][i] / n[i] / paper[c]
+  const rb = seen.map((i) => share(i, 0) - share(i, 2)), gb = seen.map((i) => share(i, 1) - share(i, 2))
+  if (median(rb) < 0.06 || rb.filter((v) => v > 0.02).length / rb.length < 0.95 || median(gb) < 0) return false
+  // a far fainter look: a worn stamp or a pencil note among the spots must not vanish
+  const weak = components(adaptiveInk(box3(grey(sub)), 31, 5))
+  return weak.every((c) => !c || Math.max(c[2], c[3]) <= mh)
+}
+
+function box3(g) {                               // cv2.blur(g, (3, 3)): the edge mirrored without its own pixel
+  const { w, h, data: d } = g, out = new Uint8Array(w * h), at = (i, n) => (n === 1 ? 0 : i < 0 ? 1 : i >= n ? n - 2 : i)
+  for (let y = 0; y < h; y++) {
+    const a = at(y - 1, h) * w, b = y * w, c = at(y + 1, h) * w
+    for (let x = 0; x < w; x++) {
+      const l = at(x - 1, w), r = at(x + 1, w)
+      out[b + x] = Math.round((d[a + l] + d[a + x] + d[a + r] + d[b + l] + d[b + x] + d[b + r] + d[c + l] + d[c + x] + d[c + r]) / 9)
+    }
+  }
+  return { w, h, data: out }
 }
 
 export let CLEAR = true          // document.CLEAR
@@ -661,7 +956,7 @@ export function inLetters(r, boxes) {
 // document.uncover: the unread lines kept as pictures, kept off the lines that were read
 export function uncover(lost, good, mh) {
   const out = []
-  for (let [b, text] of lost) {
+  for (let [b, text, of] of lost) {
     const over = good.filter((g) => overlap(b[0], b[2], g[0], g[2]) > 0 && overlap(b[1], b[3], g[1], g[3]) > 0)
     if (over.length) {
       const area = (b[2] - b[0]) * (b[3] - b[1])
@@ -671,7 +966,7 @@ export function uncover(lost, good, mh) {
       if (inside && (!c || c[3] - c[1] < 0.5 * mh || c[2] - c[0] < mh)) continue
       if (c && (inside || (c[2] - c[0]) * (c[3] - c[1]) >= 0.5 * area)) b = c
     }
-    out.push([b, text])
+    out.push([b, text, of])
   }
   return out
 }
@@ -712,7 +1007,41 @@ export function findMarks(g, ink, taken, lines, mh) {
     }
   }
   const big = out.filter(([, d]) => !d).map(([b]) => b), dots = out.filter(([, d]) => d).map(([b]) => b)
-  return [...(big.length <= 12 ? big : []), ...(dots.length <= 2 * lines.length ? dots : [])]    // more is a dirty scan
+  return [...(big.length <= 12 ? big : []), ...(dots.length <= 2 * lines.length ? dots : []),    // more is a dirty scan
+    ...numbersLeft({ w: W, h: H, data: m }, [...big, ...dots], lines, mh)]
+}
+
+function numbersLeft(m, found, lines, mh) {
+  // small print in the page's first or last row, or beyond it, that the line finder passed over: a page number beside
+  // the running head (document._numbers). At most two at each end, or it is a dirty scan
+  if (lines.length < 4) return []
+  const H = m.h, W = m.w, x0 = Math.min(...lines.map((b) => b[0])) - mh, x1 = Math.max(...lines.map((b) => b[2])) + mh, out = []
+  for (const end of [lines.reduce((a, b) => (b[1] + b[3] < a[1] + a[3] ? b : a)), lines.reduce((a, b) => (b[1] + b[3] > a[1] + a[3] ? b : a))]) {
+    const [ya, yb] = end[1] + end[3] < H ? [Math.max(0.02 * H, end[1] - 3 * mh), end[3] + 0.7 * mh] : [end[1] - 0.7 * mh, Math.min(0.98 * H, end[3] + 3 * mh)]
+    const a = trunc(ya), b = trunc(yb), u = trunc(Math.max(0.03 * W, x0)), v = trunc(Math.min(0.97 * W, x1))
+    if (b - a < 2 || v - u < 2) continue
+    const sub = crop(m, u, a, v, b), n = Math.max(24, trunc(1.2 * mh)), k = Math.max(1, trunc(0.35 * mh))
+    // a rule too bent to be found as one ties the number to itself
+    const level = dilate(opening(sub, n, 1), 1, 3)
+    for (let i = 0; i < sub.data.length; i++) if (level.data[i]) sub.data[i] = 0
+    const [st, lab] = components(dilate(sub, k, Math.max(1, Math.floor(k / 3))), true), own = []
+    for (let i = 1; i < st.length; i++) {
+      const [x, y, sw, sh] = st[i]
+      let xa = Infinity, ya = Infinity, xb = -1, yb = -1, c = 0
+      for (let yy = y; yy < y + sh; yy++) for (let xx = x; xx < x + sw; xx++) {
+        const q = yy * sub.w + xx
+        if (sub.data[q] && lab[q] === i) { c++; if (xx < xa) xa = xx; if (xx > xb) xb = xx; if (yy < ya) ya = yy; if (yy > yb) yb = yy }
+      }
+      if (!c) continue
+      const w = xb - xa + 1, h = yb - ya + 1, q = [u + xa, a + ya, u + xb + 1, a + yb + 1]
+      if (!(0.25 * mh <= h && h <= 1.5 * mh) || !(0.1 * mh <= w && w <= 4 * mh) || (c > 0.65 * w * h && h < 1.8 * w) || c < 0.12 * w * h) continue
+      // cut by the region's border: a part of something larger
+      if (q[0] <= u || q[2] >= v || q[1] <= a || q[3] >= b) continue
+      if (!found.some((f) => overlap(q[0], q[2], f[0], f[2]) > 0 && overlap(q[1], q[3], f[1], f[3]) > 0)) own.push(q)
+    }
+    if (own.length <= 2) out.push(...own)
+  }
+  return out
 }
 
 // Set as type, not kept as a picture. A Nastaliq line (line.nastaliq) is a picture too: the reader reads it badly,
@@ -734,8 +1063,8 @@ export function keepReadable(lines, pics, mh) {
     // never over a line that was read: it would be in the copy twice
     const whole = union([b, ...near.map((g) => g[0])])
     if (near.length && !good.some((g) => overlap(whole[0], whole[2], g.box[0], g.box[2]) > 0 && overlap(whole[1], whole[3], g.box[1], g.box[3]) > 0.3 * mh))
-      groups = [...groups.filter((g) => !near.includes(g)), [whole, [...near.map((g) => g[1]), l.text].join(' ')]]
-    else groups.push([b, l.text])
+      groups = [...groups.filter((g) => !near.includes(g)), [whole, [...near.map((g) => g[1]), l.text].join(' '), [...near.flatMap((g) => g[2]), l]]]
+    else groups.push([b, l.text, [l]])
   }
   return [good, groups]
 }
@@ -782,7 +1111,11 @@ function weights(blocks, strokes) {
   const rows = blocks.flatMap((b) => b.rows)
   if (!rows.length) return
   const h = (r) => r.box[3] - r.box[1]
-  const w = (b) => { const v = b.rows.flatMap((r) => r.pieces.map((p) => strokes.get(p) || 0.0)); return v.length ? median(v) : 0.0 }
+  // a page number beside the running head says nothing about its weight: the round zeros of «۳۰۰» pass for a heavy pen
+  const w = (b) => {
+    const ps = b.rows.flatMap((r) => r.pieces), said = ps.filter((p) => isAlpha(p.text)), v = (said.length ? said : ps).map((p) => strokes.get(p) || 0.0)
+    return v.length ? median(v) : 0.0
+  }
   let body = blocks.filter((b) => b.kind === 'para' && b.rows.length >= 2)
   if (!body.length) body = blocks.filter((b) => b.rows.length)
   const mh = median(body.flatMap((b) => b.rows.map(h)))
@@ -948,10 +1281,14 @@ function onPaper(img, g, ink, lines) {
   return { img: out, g: grey(out), ink: { ...ink, data: left }, mask }
 }
 
-export function layoutPage(img, lines, widthPt = null, { tables = [], save = null, timing = null } = {}) {
+export function layoutPage(img, lines, widthPt = null, { tables = [], save = null, timing = null, flat = null } = {}) {
   const t = timing ? () => performance.now() : () => 0
-  let t0 = t(), turn
-  ;({ img, lines, tables, turn } = straight(img, lines, tables))
+  let t0 = t(), turn = 0
+  // flat: the reader's map of a photographed page (flat.js): it is laid out on the sheet put flat and cut to its paper
+  if (flat) {
+    if (widthPt) widthPt *= flat.shape[1] / img.w            // a pixel of the sheet is one of the photo, in the middle of the page
+    ;({ img, lines, tables } = flatten(flat, img, lines, tables))
+  } else ({ img, lines, tables, turn } = straight(img, lines, tables))
   if (timing) { timing.level = t() - t0; t0 = t() }
   const H = img.h, W = img.w
   if (!widthPt) widthPt = paperWidth(W, H)
@@ -975,9 +1312,10 @@ export function layoutPage(img, lines, widthPt = null, { tables = [], save = nul
   if (timing) { timing.rules = t() - t0; t0 = t() }
   // pale: patches of the other side showing through or of stained paper; an unread line and a "rule" there belong to
   // the patch, as they did when it was kept as a picture (document.layout_page)
-  const pale = []
-  const pics = save ? findPictures(g, ink, [...boxes, ...tables.map((tb) => tb.box)], rules0, mh, dark[0], pale,
-    [...lines.filter(readable).map((l) => l.box), ...tables.map((tb) => tb.box)]) : []
+  const pale = [], stains = []
+  let pics = save ? findPictures(g, ink, [...boxes, ...tables.map((tb) => tb.box)], rules0, mh, dark[0], pale,
+    [...lines.filter(readable).map((l) => l.box), ...tables.map((tb) => tb.box)], stains, img) : []
+  if (flat) [pics] = offPage(pics, [], lines.filter(readable).map((l) => l.box), [W, H], mh)
   if (timing) { timing.pictures = t() - t0; t0 = t() }
   let lost = [], specks = []
   if (save) {
@@ -1001,6 +1339,10 @@ export function layoutPage(img, lines, widthPt = null, { tables = [], save = nul
     : [{ v: [], h: [], boxes: [] }, rules0]
   if (paper) drawn = drawn.filter((r) => !onEdge(paper.mask, r, mh))
   if (CLEAR) drawn = drawn.filter((r) => !inLetters(r, boxes))
+  if (flat) {
+    [, drawn] = offPage([], drawn, lines.map((l) => l.box), [W, H], mh)
+    drawn = followRules(allInk, drawn, mh)
+  }
   const inbox = rl.boxes.length ? boxOf(rl, lines.map((l) => l.box)) : lines.map(() => null)
   const pt = (b) => b.map((v) => r2(v * k))
   const ps = [], strokes = new Map()
@@ -1009,15 +1351,32 @@ export function layoutPage(img, lines, widthPt = null, { tables = [], save = nul
     for (let y = 0; y < H; y += 7) for (let x = 0; x < W; x += 7) v.push(img.data[3 * (y * W + x) + c])
     return medianU8(v)
   })
-  const dots = []
-  for (const [li, l] of lines.entries()) {
-    let [ib, base] = tighten(ink, l.box)
-    const dot = save ? bullet(ink, ib, l.text) : null
-    if (dot) { dots.push(dot); ib = tighten(ink, [l.box[0], l.box[1], dot[0] - 1, l.box[3]])[0] }
+  const dots = [], said = [], free = withoutRules(ink, drawn, boxes, mh), places = save ? headings(lines.map((l) => l.box), drawn, mh) : []
+  for (let [li, l] of lines.entries()) {
+    const cx = (l.box[0] + l.box[2]) / 2, cy = (l.box[1] + l.box[3]) / 2
+    const cell = tables.some((tb) => tb.box[0] <= cx && cx <= tb.box[2] && tb.box[1] <= cy && cy <= tb.box[3]), clean = cell ? ink : free
+    let [ib, base] = tighten(clean, l.box)
+    if (save && !cell) {
+      const { sides: [a, b], text, off } = beside(clean, ib, l, places[li])
+      if (a || b) {
+        dots.push(...[a, b].filter(Boolean))
+        ;[ib, base] = tighten(clean, [a ? a[2] + 1 : l.box[0], l.box[1], b ? b[0] - 1 : l.box[2], l.box[3]])
+        // what was read there is on the page only as a small picture: said
+        const gone = [l.text.slice(l.text.length - off[1]).trim(), l.text.slice(0, off[0]).trim()]
+        for (const [i, s] of [a, b].entries()) if (s && gone[i]) said.push(['ornament', pt(s), gone[i]])
+        l = shorter(l, text, off[0])
+      }
+    }
+    const dot = save ? bullet(clean, ib, l.text, !!flat) : null
+    if (dot) { dots.push(dot); ib = tighten(clean, [l.box[0], l.box[1], dot[0] - 1, l.box[3]])[0] }
+    const pair = save && !dot ? ornaments(clean, ib, l.text) : []
+    if (pair.length) { dots.push(...pair); [ib, base] = tighten(clean, [pair[0][2] + 1, l.box[1], pair[1][0] - 1, l.box[3]]) }
     if (![...l.text].some(isAlpha)) base = ib[3]       // digits stand on the line; the row with most of their ink can be anywhere
     const [text, spans] = raisedIn(l.text, l.raised, marks(l))
-    const p = piece(text, pt(ib), spans, r2(base * k), ...colours(img, ib, page))
-    strokes.set(p, stroke(ink, ib) * k)
+    const p = piece(text, pt(ib), spans, r2(base * k), ...colours(img, ib, page, !!flat))
+    // which of the reader's lines this is, and where in the text: a word the visitor puts right finds its place by it (fix.js)
+    if (l.at !== undefined) p.from = [[l.at, 0, text.length]]
+    strokes.set(p, stroke(clean, ib) * k)
     ps.push([p, pt(l.box), inbox[li]])
   }
   if (timing) { timing.lines = t() - t0; t0 = t() }
@@ -1055,9 +1414,10 @@ export function layoutPage(img, lines, widthPt = null, { tables = [], save = nul
     const b = pt(tb.box)
     insert(blocks, block('table', b, { column: [b[0], b[2]], table: { n_rows: tb.nRows ?? tb.n_rows, n_cols: tb.nCols ?? tb.n_cols, ruled: !!tb.ruled, cells: cs } }))
   })
-  for (const [b, text] of [...pics.map((b) => [b, '']), ...lost]) {
-    const [x0, y0, x1, y1] = b.map(trunc), pb = pt(b)
-    insert(blocks, block('image', pb, { column: [pb[0], pb[2]], align: 'center', image: keep([x0, y0, x1, y1]), text }))
+  for (const [b, text, of] of [...pics.map((b) => [b, '']), ...lost]) {
+    const [x0, y0, x1, y1] = b.map(trunc), pb = pt(b), mine = (of || []).filter((l) => l.at !== undefined)
+    insert(blocks, block('image', pb, { column: [pb[0], pb[2]], align: 'center', image: keep([x0, y0, x1, y1]), text,
+      ...(mine.length ? { unread: mine.map((l) => [l.at, pt(l.box)]) } : {}) }))      // the lines kept as this picture, should they be typed by hand
   }
   headAndFoot(blocks, H * k, mh * k)
   weights(blocks, strokes)
@@ -1067,11 +1427,13 @@ export function layoutPage(img, lines, widthPt = null, { tables = [], save = nul
     for (const [x0, y0, x1, y1] of [...findMarks(g, ink, seen, lines.map((l) => l.box), mh), ...dots, ...specks])
       small.push([pt([x0, y0, x1, y1]), keep([Math.max(0, x0 - 1), Math.max(0, y0 - 1), Math.min(W, x1 + 1), Math.min(H, y1 + 1)])])
   }
-  const intable = [...tables.map((tb) => tb.box), ...pics, ...pale]
+  const intable = [...tables.map((tb) => tb.box), ...pics, ...pale, ...stains]
   const rules = drawn.filter((r) => !intable.some((tb) => tb[0] - mh <= (r[0] + r[2]) / 2 && (r[0] + r[2]) / 2 <= tb[2] + mh && tb[1] - mh <= (r[1] + r[3]) / 2 && (r[1] + r[3]) / 2 <= tb[3] + mh) &&
     ((r[2] - r[0] > r[3] - r[1] && 0.01 * H < r[1] && r[1] < 0.99 * H) || (0.01 * W < r[0] && r[0] < 0.99 * W && r[3] - r[1] > r[2] - r[0])))
   if (timing) timing.blocks = t() - t0
-  return { width: r2(widthPt), height: r2(H * k), blocks, ground: coloured(page) ? toRgb(page) : [], marks: small, rules: rules.map(pt), turn: Math.round(turn * 1000) / 1000 }
+  return { width: r2(widthPt), height: r2(H * k), blocks, ground: coloured(page) && !flat ? toRgb(page) : [], marks: small, rules: rules.map(pt), turn: Math.round(turn * 1000) / 1000,
+           flat: flat ? flat.toDict() : null,
+           ...(stains.length || said.length ? { left: [...stains.map((b) => ['spots', pt(b)]), ...said] } : {}) }     // what is on the scan and not on this page, said and not hidden
 }
 
 // A page that is nothing but its scan (convert.picture_page)
@@ -1079,13 +1441,131 @@ export function picturePage(W, H, widthPt, save) {
   const w0 = widthPt || paperWidth(W, H)
   const w = r2(w0), h = r2(H * w / W)
   return { width: w, height: h, blocks: [block('image', [0.0, 0.0, w, h], { column: [0.0, w], align: 'center', image: save([0, 0, W, H]) })],
-           ground: [], marks: [], rules: [], turn: 0 }
+           ground: [], marks: [], rules: [], turn: 0, flat: null }
+}
+
+// No typed line is set over another, whatever the picture was: the last step of the layout (document.keep_apart). From the
+// top down, a line too near under one above it is moved down as far as needed, and the page grows when its last line does
+// not fit any more. Two that only touch at their ends on one row are parted there instead.
+// A printed rule keeps clear of the letters over it and under it too: it moves where there is room, else the line under it.
+const ASCENT = 0.46, DESCENT = 0.30
+const AIR = 0.08                 // document.AIR: the white kept between a printed rule and the letters, where there is room
+const LARGER = 1.6               // document.LARGER: how much more a short line's letters may outgrow the page's than its ink does
+// what these signs need over the baseline and under it in the output font (document.TALL, DEEP)
+const TALL = [[0.84, "آأإٔ"], [0.78, "گ()[]{}؟?!/|"], [0.70, "الکكطظdbfhklt"], [0.60, "۰۱۲۳۴۵۶۷۸۹0123456789"]]
+const DEEP = [[0.31, "جچحخعغمنیيىئوؤرزژقصضسشلپgjpqy"], [0.15, "()[]{}،؛,;/|"]]
+const reach = (text, table, least) => { const t = [...text]; for (const [v, cs] of table) if (t.some((c) => cs.includes(c))) return v; return least }
+
+function barsOf(page, rows) {
+  // the page's level rules for keepApart, those a point or two apart as one, with the pieces of the rows printed over and
+  // under them, by row (document._bars). A box's side is none: it stands where its uprights end
+  const isLevel = (r) => r[2] - r[0] > r[3] - r[1], up = page.rules.filter((r) => !isLevel(r)), out = []
+  for (const r of page.rules.filter(isLevel).sort((a, b) => a[1] + a[3] - b[1] - b[3])) {
+    const y = (r[1] + r[3]) / 2
+    if (up.some((u) => r[0] - 4 < u[0] && u[0] < r[2] + 4 && u[1] - 4 < y && y < u[3] + 4)) continue
+    // a stroke of a headline's own letters, or a form's blank: in the line, and shorter than it
+    if (rows.some(([l]) => l.pieces.some(({ box: b }) => { const o = overlap(r[0], r[2], b[0], b[2]); return b[1] < y && y < b[3] && 0.7 * (r[2] - r[0]) < o && o < 0.9 * (b[2] - b[0]) }))) continue
+    const w = Math.min(1, (r[3] - r[1]) / 2), v = out[out.length - 1]
+    if (v && y - v.mid < 5 && overlap(r[0], r[2], ...v.x) > 0) { v.rules.push(r); v.y[1] = y + w; v.mid = y; v.x = [Math.min(v.x[0], r[0]), Math.max(v.x[1], r[2])] }
+    else out.push({ rules: [r], y: [y - w, y + w], mid: y, x: [r[0], r[2]], over: new Map(), under: new Map() })
+  }
+  for (const v of out) {
+    const y = (v.y[0] + v.y[1]) / 2
+    rows.forEach(([r, b], i) => {
+      const on = r.pieces.filter((p) => overlap(p.box[0], p.box[2], ...v.x) > 2)
+      // only a line near enough to touch it
+      if (on.length && Math.min(...on.map((p) => Math.abs(p.base - y))) < 1.5 * b.size)
+        v[on.reduce((s, p) => s + p.box[1] + p.box[3], 0) / 2 / on.length < y ? 'over' : 'under'].set(i, on)
+    })
+  }
+  return out
+}
+
+export function keepApart(page) {
+  const rows = []
+  for (const b of page.blocks) if (b.kind !== 'image')
+    for (const r of b.table ? b.table.cells.flatMap((c) => c[5]) : b.rows) if (r.pieces.length) rows.push([r, b])
+  const high = (r) => Math.min(...r.pieces.map((p) => p.base)), low = (r) => Math.max(...r.pieces.map((p) => p.base))
+  const order = [...rows.keys()].sort((i, j) => high(rows[i][0]) - high(rows[j][0]) || rows[j][0].box[2] - rows[i][0].box[2] || i - j)
+  const over = (p, q) => overlap(p.box[0], p.box[2], q.box[0], q.box[2])
+  const part = (p, q) => {                       // two pieces that share only their ends: both cut back to the middle
+    const [a, b] = p.box[0] + p.box[2] <= q.box[0] + q.box[2] ? [p, q] : [q, p]
+    if (a.box[2] - b.box[0] > 0.25 * Math.min(a.box[2] - a.box[0], b.box[2] - b.box[0])) return false
+    a.box[2] = b.box[0] = r2((a.box[2] + b.box[0]) / 2)
+    return true
+  }
+  const done = [], laid = []
+  let moved = 0, bars = barsOf(page, rows)
+  for (const i of [...order, null]) {
+    // a rule comes once every line that was printed above it stands: it keeps clear of them, and what is under it of it
+    for (const v of bars.filter((v) => i === null || v.under.has(i))) {
+      bars = bars.filter((o) => o !== v); laid.push(v)
+      const lo = [...v.over].flatMap(([j, ps]) => ps.map((p) => p.base + reach(p.text, DEEP, 0.02) * rows[j][1].size))
+      const hi = [...v.under].flatMap(([j, ps]) => ps.map((p) => p.base - reach(p.text, TALL, 0.55) * rows[j][1].size))
+      const low = lo.length ? Math.max(...lo) : 0, high = hi.length ? Math.min(...hi) : page.height
+      // and a little white besides where there is room for it: just clear still looks as if it touched
+      const air = Math.min(AIR * Math.max(0, ...[...v.over.keys(), ...v.under.keys()].map((j) => rows[j][1].size)), Math.max(0, (high - low - v.y[1] + v.y[0]) / 2))
+      const to = Math.max(low + air - v.y[0], Math.min(0, high - air - v.y[1]))
+      if (Math.abs(to) > 0.02) {
+        for (const q of v.rules) { q[1] = r2(q[1] + to); q[3] = r2(q[3] + to) }
+        v.y = [v.y[0] + to, v.y[1] + to]
+      }
+    }
+    if (i === null) break
+    const [r, b] = rows[i], ps = r.pieces.map((p, k) => [p, k]).sort((x, y) => x[0].box[0] + x[0].box[2] - y[0].box[0] - y[0].box[2] || x[1] - y[1]).map((x) => x[0])
+    let bad = false
+    for (let k = 0; k + 1 < ps.length && !bad; k++) if (over(ps[k], ps[k + 1]) > 0 && !part(ps[k], ps[k + 1])) bad = true
+    if (bad || ps.some((p, k) => ps.slice(k + 1).some((q) => over(p, q) > 0))) {
+      // one on the other: side by side over the row's width, each by its own
+      let x = Math.min(...ps.map((p) => p.box[0]))
+      const k = (Math.max(...ps.map((p) => p.box[2])) - x) / Math.max(0.01, ps.reduce((s, p) => s + p.box[2] - p.box[0], 0))
+      for (const p of ps) { const w = (p.box[2] - p.box[0]) * k; p.box[0] = r2(x); p.box[2] = r2(x + w); x += w }
+    }
+    let shift = 0, again = true                  // what is pushed can meet the next one, so until nothing is too near
+    while (again) {
+      again = false
+      for (const v of laid) for (const p of v.under.get(i) || []) {
+        const need = v.y[1] + reach(p.text, TALL, 0.55) * b.size - p.base - shift
+        if (need > 0.02) { shift += need; again = true }
+      }
+      for (const [s, c] of done) {
+        const need = DESCENT * c.size + ASCENT * b.size
+        for (const p of r.pieces) for (const q of s.pieces) {
+          const gap = p.base + shift - q.base
+          if (gap >= need - 0.02 || gap <= -(DESCENT * b.size + ASCENT * c.size) + 0.02 || over(p, q) <= 0) continue
+          if (Math.abs(gap) < 0.3 * Math.min(b.size, c.size) && part(p, q)) continue
+          shift += need - gap; again = true
+        }
+      }
+    }
+    if (shift > 0) {
+      moved++
+      for (const p of r.pieces) { p.base = r2(p.base + shift); p.box[1] = r2(p.box[1] + shift); p.box[3] = r2(p.box[3] + shift) }
+      r.box = union(r.pieces.map((p) => p.box))
+    }
+    done.push([r, b])
+  }
+  if (moved) {
+    for (const b of page.blocks) if (b.rows.length) b.box = union(b.rows.map((r) => r.box))
+    page.height = r2(Math.max(page.height, ...rows.map(([r, b]) => low(r) + (DESCENT + 0.5) * b.size)))
+  }
+  return moved
+}
+
+export let EVEN = true           // document.EVEN
+export const setEven = (on) => { EVEN = !!on }
+
+// The last steps for typed pages, once the letter sizes are known: line ends, lines kept apart, margins (even.js)
+export function settle(pages, measure) {
+  for (const pg of pages) { if (EVEN) lineEnds(pg, measure); keepApart(pg) }
+  if (EVEN) margins(pages)
 }
 
 // Letter sizes for every block, from the width of its lines in the output font (measure(text, bold) is the width at
 // size 1). Returns the document's body size. A block within 12 % of it gets exactly that size: a printed book has one
 // body size, and the scatter is the reader's and the font's, not the printer's.
-export function harmonise(pages, measure) {
+// apart: no line is left over another and the margins are evened (settle); off for text hidden on its scan, which lies where the scan's words are.
+export function harmonise(pages, measure, apart = true) {
   const est = (rows, bold) => {
     const v = []
     for (const r of rows) for (const p of r.pieces) {
@@ -1119,15 +1599,18 @@ export function harmonise(pages, measure) {
     if (!tall.length) tall = [0.0]
   }
   const body = median(every), bh = median(tall)
-  for (const pg of pages) for (const b of pg.blocks) {
+  for (const pg of pages) { for (const b of pg.blocks) {
     if (b.kind === 'image') continue
     // a short line's width says little about its size (one stretched word moves it by a third), so one or two lines as
     // tall as the body's are body, unless the width says otherwise loudly
     const n = b.rows.reduce((a, r) => a + r.pieces.reduce((c, p) => c + [...p.text].length, 0), 0)
     const near = n > 120 || b.table ? 0.12 : bh && 0.75 < h(b) / bh && h(b) / bh < 1.3 ? 0.35 : 0.12
     if (!b.size || Math.abs(b.size / body - 1) < near) b.size = body
+    // a short line's letters are never so much larger than the page's when their ink is not
+    if (bh && h(b) && n <= 120 && !b.table) b.size = Math.min(b.size, Math.max(body, LARGER * body * h(b) / bh))
     b.size = b.pitch ? Math.min(b.size, 1.3 * b.pitch) : b.size
     b.size = roundHalfEven(2 * Math.min(96.0, Math.max(5.0, b.size))) / 2
-  }
+  } }
+  if (apart) settle(pages, measure)
   return roundHalfEven(2 * body) / 2
 }

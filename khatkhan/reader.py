@@ -37,7 +37,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from khatkhan import alphabet, bidi, models, paths
+from khatkhan import alphabet, bidi, models, pagenum, paths
 
 DET_THRESH, DET_BOX_THRESH, DET_UNCLIP = 0.3, 0.6, 1.5
 NUM_SEPS = set(".,:/-٫٬،")
@@ -127,6 +127,10 @@ class Line:
     proposed: list = field(default_factory=list)  # (start, end) spans of the words the edition changed
     raised: list = field(default_factory=list)  # (position in text, number, doubtful): raised footnote numbers the number reader saw
                                                 # there (khatkhan/numbers.py); the text does not hold them
+    won: bool = False                           # a page number the line finder missed, read in a second look (khatkhan/pagenum.py)
+    sheet: tuple | None = None                  # its upright box on the sheet put flat (Reader.flat), None on a page that is flat
+    spots: list = field(default_factory=list, repr=False)   # (character, its middle as a share of the line's width), left to
+                                                # right, as first read: where the letters are, and so what ink is none (khatkhan.document)
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -413,6 +417,11 @@ def rec_preprocess(crop: np.ndarray, width: int, stretch: float = 1.0) -> np.nda
     return out
 
 
+class Reading(tuple):
+    """(visual text, score, weakest digit, spans the word model put in), and in .spots where each character was read."""
+    spots: list = []
+
+
 def ctc_decode(probs: np.ndarray, table: list[str]):
     """Greedy CTC: (text in visual order, mean score of emitted characters, weakest emitted digit or None)."""
     idx, conf = probs.argmax(1), probs.max(1)
@@ -674,7 +683,9 @@ def second_reading(first: tuple, wide: tuple) -> tuple:
     """A dense line's reading: the second, wider one. Where the two differ in their numbers, neither number is known:
     the line's weakest digit becomes NUM_DOUBT so that it is flagged, never one number silently put for the other."""
     if number_marks(first[0]) != number_marks(wide[0]):
-        return wide[:2] + (NUM_DOUBT if wide[2] is None else min(wide[2], NUM_DOUBT),) + wide[3:]
+        best = Reading(wide[:2] + (NUM_DOUBT if wide[2] is None else min(wide[2], NUM_DOUBT),) + wide[3:])
+        best.spots = getattr(wide, "spots", [])
+        return best
     return wide
 
 
@@ -686,8 +697,10 @@ class Reader:
                  columns: bool = True, level: bool = True, tables: bool = False, nastaliq: bool | None = None,
                  edge: bool = True, curved: bool = True, kafgaf: bool = True, checks: bool = True,
                  nastaliq_model: Path | str | None = None, det_strip: tuple[int, int] | None = None,
-                 ruled: bool = True, shade: bool = True, dense: bool = True, numbers: Path | str | bool | None = None):
+                 ruled: bool = True, shade: bool = True, dense: bool = True, numbers: Path | str | bool | None = None, sheet: bool = True, page_numbers: bool = True):
         import onnxruntime as ort
+        # a number in the first or last row that the line finder missed (khatkhan/pagenum.py)
+        self.page_numbers = page_numbers
         # the fold of an open book looked for in the picture too (fold_shades), where the lines alone do not
         # show two facing pages
         self.shade = shade
@@ -706,6 +719,11 @@ class Reader:
         # the (left, right) cuts in the picture's x, None where there was none
         self.edge = edge
         self.edges = (None, None)
+        # a photographed page put flat (khatkhan/flat.py): after read_page, `flat` holds the map from the photo to
+        # the sheet, None for a page that is flat already; the lines are ordered on the sheet (Line.sheet), and a cut strip
+        # of the facing page that edge_cuts did not see is left out and told in `edges`
+        self.sheet = sheet
+        self.flat = None
         self.columns = columns
         # printed rules (khatkhan/rules.py): a line is cut where a column rule crosses it, a ruled box
         # is read as one block, and a rule across the columns ends a section. Not on dense pages, which have their
@@ -880,7 +898,13 @@ class Reader:
                         out[i] = (t,) + tuple(out[i][1:3]) + (spans_put_in(t, put, visual=True),)
                     else:
                         out[i] = (t,) + tuple(out[i][1:])
+                out[i] = Reading(out[i])
+                out[i].spots = self._spots(probs[k], bw, tw)
         return out, dense
+
+    def _spots(self, probs: np.ndarray, bw: int, tw: int) -> list[tuple[str, float]]:
+        idx = probs.argmax(1)
+        return [(self.table[i], float((t + 0.5) * bw / len(idx) / tw)) for t, i in enumerate(idx) if i and (t == 0 or i != idx[t - 1])]
 
     def read_long(self, crop, first=None, depth=0):
         first = first or self.recognize([crop])[0]
@@ -896,7 +920,9 @@ class Reader:
         sa = -(len(a[0]) - len(a[0].lstrip()))
         sb = (len(left) + 1 if left else 0) - (len(b[0]) - len(b[0].lstrip()))
         put = [(s + sa, e + sa) for s, e in a[3]] + [(s + sb, e + sb) for s, e in b[3]]
-        joined = ((left + " " + right).strip(), min(a[1], b[1]), min(ds) if ds else None, put)
+        joined = Reading(((left + " " + right).strip(), min(a[1], b[1]), min(ds) if ds else None, put))
+        w = crop.shape[1]
+        joined.spots = [(c, at * x / w) for c, at in getattr(a, "spots", [])] + [(c, (x + at * (w - x)) / w) for c, at in getattr(b, "spots", [])]
         return joined if joined[1] > first[1] else first
 
     def _unsure(self, text: str, fixed: list) -> list:
@@ -966,6 +992,7 @@ class Reader:
             # the same Line changed in place: read_page keys its table cells by the object
             for f in ("text", "weakest_digit", "notes", "fixed", "edition", "proposed"):
                 setattr(old, f, getattr(l, f))
+            old.spots = getattr(first, "spots", [])
             old.nread, old.conf = float(l.conf), min(l.conf, NASTALIQ_CONF)
             old.unsure = sorted(set(l.unsure) | {m.span() for m in re.finditer(r"\S+", l.text)})
             if self.lexicon is not None:
@@ -1016,6 +1043,46 @@ class Reader:
                         l.raised = []
         N.repeated(lines)
 
+    def _missed_numbers(self, img, ink, lines: list, back) -> list:
+        """[(Line, the lines it stands for)]: page numbers the line finder missed, or cut so close that nothing could be
+        read in them («۵» alone: «ه» at 0.15); khatkhan/pagenum.py. ink and lines are those of the page turned
+        straight; back: from there to the picture."""
+        if not self.page_numbers or len(lines) < 4 or ink is None:
+            return []
+
+        hs = sorted(l.box[3] - l.box[1] for l in lines)
+        out, mh = [], max(4.0, hs[len(hs) // 2])
+        vain = [l for l in lines if l.conf < 0.6 and l.box[2] - l.box[0] < 3 * mh]
+        lines = [l for l in lines if not any(l is v for v in vain)]
+        if len(lines) < 4:
+            return []
+
+        def taken(b):           # in a read line's own quadrangle, and print in the finder's map: one of the two alone says little
+            # (a bent line's quadrangle holds what stands over it, and the map has the places that were too weak for a line)
+            x, y = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+            if any(not l.bent and pagenum.sign_of(b, np.float64(l.quad)) for l in lines):       # (a bent line's quadrangle is no measure of its type)
+                return True
+            if not any(cv2.pointPolygonTest(np.float32(l.quad), (x, y), False) >= 0 for l in lines):
+                return False
+            if self._core is None or self._core[2] != img.shape[:2]:
+                return True
+            q = np.float32([[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]])
+            x0, y0, x1, y1 = _bounds((q if back is None else move(q, back)) / np.float32(self._core[1]))
+            c = self._core[0][max(0, int(y0)):int(y1) + 1, max(0, int(x0)):int(x1) + 1]
+            return c.size == 0 or float(c.mean()) >= 0.2
+        for b in pagenum.find(ink, [(l.box, l.text) for l in lines], mh, taken):
+            quads = [pagenum.quad(b, p) for p in pagenum.PADS]
+            got = self.recognize([crop_quad(img, q if back is None else move(q, back)) for q in quads])
+            ls = [self._line(tuple(map(float, _bounds(q))), *g, quad=q) for q, g in zip(quads, got)]
+            k = pagenum.vote([(l.text, l.conf, l.weakest_digit) for l in ls])
+            if k is not None:
+                l = ls[k]
+                l.won = True
+                # never shown as sure: of «۲۴۹» with its 9 in shadow all that is seen reads «۲۴»
+                l.unsure, l.weakest_digit, l.spots = [(0, len(l.text))], min(l.weakest_digit, NUM_DOUBT), getattr(got[k], "spots", [])
+                out.append((l, [o for o in vain if b[0] < (o.box[0] + o.box[2]) / 2 < b[2] and b[1] < (o.box[1] + o.box[3]) / 2 < b[3]]))
+        return out
+
     def places(self, crop: np.ndarray) -> list[tuple[str, float]]:
         """(character, its middle as a share of the width) as the reader emits them, left to right."""
         w = max(1, math.ceil(REC_H * self.stretch * crop.shape[1] / max(crop.shape[0], 1))); bw = max(16, -(-w // 8) * 8)
@@ -1024,11 +1091,23 @@ class Reader:
 
     def read_page(self, img: np.ndarray) -> list[Line]:
         quads = self.detect(img)
-        self.edges = edge_cuts(quads, img) if self.edge else (None, None)
+        # a photographed page: its map, and the facing page's strip as the lines on the sheet show it (khatkhan/flat.py). It
+        # looks first, at the whole strip; edge_cuts sees upright strips only, and what it left of a slanted one was typed
+        self.flat, strip = None, (None, None)
+        if self.sheet and self._core is not None and self._core[2] == img.shape[:2]:
+            from khatkhan import flat as FL
+            self.flat, keep, strip = FL.find(img, quads, *self._core[:2])
+            drop = {id(q) for q, k in zip(quads, keep) if not k}
+        self.edges = edge_cuts(quads, img) if self.edge and (self.flat is None or strip == (None, None)) else (None, None)
         if self.edges != (None, None):
             left, right = self.edges
             mid = lambda q: (q[:, 0].min() + q[:, 0].max()) / 2
             quads = [q for q in quads if (left is None or mid(q) > left) and (right is None or mid(q) < right)]
+            if self.flat is not None:
+                self.flat, _, _ = FL.find(img, quads, *self._core[:2])
+        if strip != (None, None):
+            quads = [q for q in quads if id(q) not in drop]
+            self.edges = tuple(a if b is None else b for a, b in zip(self.edges, strip))
         # A turned page is put straight for everything that looks at positions: the boxes and the ink are turned, the
         # page is not searched again and the lines are still cut from the picture as given, each along its own box
         turn = page_angle(quads) if self.level else 0.0
@@ -1103,7 +1182,9 @@ class Reader:
             bent = [False] * len(quads)
         out, cell, kept = [], {}, []
         for q, c, o, b, first in zip(quads, crops, owner, bent, self.recognize(crops) if crops else []):
-            l = self._line(tuple(map(float, _bounds(q))), *self.read_long(c, first), quad=q)
+            got = self.read_long(c, first)
+            l = self._line(tuple(map(float, _bounds(q))), *got, quad=q)
+            l.spots = getattr(got, "spots", [])
             l.bent = b
             # a lone dash was read as «۰» on 4 of the first 14 (2026-12-23); its shape says what it is, so the text
             # is a dash, and marked as unsure
@@ -1115,15 +1196,26 @@ class Reader:
             self.mark_nastaliq(out, kept)
         if self.numbers is not None:
             self.second_numbers(img, out, kept, back)
+        won = self._missed_numbers(img, ink, [l for l in out if cell[id(l)] is None], back)
+        if won and self.flat is not None:
+            # on the sheet put flat the facing page's number stands beside the paper: not this page's
+            FL.lay_lines(self.flat, [l for l, _ in won], *self._core[:2], back)
+            won = [(l, v) for l, v in won if -mh < (l.sheet[0] + l.sheet[2]) / 2 < self.flat.shape[1] + mh]
+        out = [q for q in out if not any(q is o for _, vain in won for o in vain)]
         rules = vertical_rules(ink, out)
         if self.columns:
-            low = keystone([l.quad for l in out], mh) if self.level else None
+            low = keystone([l.quad for l in out], mh) if self.level and self.flat is None else None
             flat, frl = {id(l): l.box if low is None else flat_box(l.quad, low) for l in out}, rl
             if low is not None and rl:
                 from khatkhan import rules as RU
                 frl = RU.flattened(rl, low)
             # (a keystone moves the boxes up and down only, so the picture's x is the boxes' x)
-            shades = fold_shades(g if g is not None else upright()) if self.shade and not dense and len(out) >= 2 else None
+            shades = fold_shades(g if g is not None else upright()) if self.shade and not dense and len(out) >= 2 and self.flat is None else None
+            if self.flat is not None:
+                FL.lay_lines(self.flat, out, *self._core[:2], back)
+                flat = {id(l): l.sheet for l in out}
+                frl, rules = FL.lay_rules(self.flat, rl, rules, size[1], back)
+                size = self.flat.shape[::-1]
             out = reading_order(out, box=lambda l: flat[id(l)], rules=rules, width=size[0], text=lambda l: l.text, ruled=frl,
                                 shades=shades, close=close)
         else:
@@ -1133,6 +1225,9 @@ class Reader:
             out, self.cell_of = T.in_table_order(out, own, self.tables)
         else:
             self.cell_of = [None] * len(out)
+        for l, _ in won:
+            i = pagenum.slot([q.sheet or q.box for q in out], l.sheet or l.box)
+            out.insert(i, l); self.cell_of.insert(i, None)
         if back is not None:
             h, w = img.shape[:2]
             for l in out:                                       # back to where the line stands in the picture
