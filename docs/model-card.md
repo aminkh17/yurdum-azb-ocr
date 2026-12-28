@@ -18,7 +18,8 @@ tags:
 
 Khatkhan reads printed Persian from a scan or a photo on an ordinary processor, with no network. This page describes the
 model files of the first release and what was measured for each. The code that runs them, the line
-generator, the training code and the scorer are in the repository (Apache-2.0).
+generator, the training code and the scorer are in [the repository](https://github.com/RezaRoustaei/khatkhan) (Apache-2.0). To
+try it with nothing to install: [the site](https://khatkhan.app/), where the page is read in your own browser.
 
 | file | what it does | size | SHA-256 |
 |---|---|---|---|
