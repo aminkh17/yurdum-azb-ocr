@@ -10,6 +10,8 @@
 laptop or phone. It needs no graphics card, no internet connection and no account, and your document never leaves
 your device.
 
+**Try it now: [khatkhan.app](https://khatkhan.app)**, in the browser, with nothing to install. The page is read on your own device.
+
 > Status: version 1.0, the first release. The model files are not in this repository, they come with the release. The numbers
 > below are measured, not wished for, and they are still short of the targets.
 
@@ -28,7 +30,7 @@ your device.
 
 ## How to use it
 
-- **In the browser:** the same reader in JavaScript, in [browser/](https://github.com/RezaRoustaei/khatkhan/blob/main/browser/README.md), with a bare page to try it on. Your
+- **In the browser:** the same reader in JavaScript, at [khatkhan.app](https://khatkhan.app); its code is in [browser/](https://github.com/RezaRoustaei/khatkhan/blob/main/browser/README.md). Your
   scan is read on your own computer. Nothing is uploaded.
 - **Python:** `pip install "khatkhan[convert]"`, then once `khatkhan fetch`, which gets the model files from the release on GitHub (26 MB,
   every file in it is checked; with no network, `khatkhan fetch --from khatkhan-k8.zip`), then `khatkhan read page.jpg`, or `khatkhan convert scan.pdf typed.pdf` (or

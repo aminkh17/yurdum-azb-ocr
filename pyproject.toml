@@ -20,6 +20,8 @@ classifiers = [
 dependencies = ["numpy", "opencv-python-headless", "onnxruntime", "pyclipper", "shapely", "pyyaml"]
 
 [project.urls]
+Homepage = "https://khatkhan.app"
+Demo = "https://khatkhan.app"
 Source = "https://github.com/RezaRoustaei/khatkhan"
 Issues = "https://github.com/RezaRoustaei/khatkhan/issues"
 
